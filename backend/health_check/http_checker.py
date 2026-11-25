@@ -531,7 +531,6 @@ class HttpHealthChecker:
                 if now - ts < 600
             ]
 
-            # Check if we're in a restart loop (10-minute window safety limit)
             # Limit is 12 to allow max_attempts=10 to work with short retry delays
             if len(self.restart_history[container_id]) >= 12:
                 logger.error(
@@ -550,7 +549,6 @@ class HttpHealthChecker:
                 )
                 return
 
-            # Check delay since last restart (skip first attempt - restart immediately)
             if episode_attempts > 0:
                 last_restart = self.last_restart_time.get(container_id, 0)
                 time_since_last = now - last_restart

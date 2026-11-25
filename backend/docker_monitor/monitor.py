@@ -2129,7 +2129,6 @@ class DockerMonitor:
         correlation_id = None
 
         try:
-            # First attempt is immediate; retries wait.
             if attempt > 0:
                 await asyncio.sleep(self.settings.retry_delay)
 
@@ -2163,7 +2162,6 @@ class DockerMonitor:
             if success:
                 self.restart_attempts[container_key] = 0
 
-                # Log successful auto-restart
                 self.event_logger.log_auto_restart_attempt(
                     container_name=container.name,
                     container_id=container_id,
@@ -2187,7 +2185,6 @@ class DockerMonitor:
         except Exception as e:
             logger.error(f"Auto-restart failed for {container.name}: {e}")
 
-            # Log failed auto-restart
             self.event_logger.log_auto_restart_attempt(
                 container_name=container.name,
                 container_id=container_id,

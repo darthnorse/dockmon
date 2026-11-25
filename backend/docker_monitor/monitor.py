@@ -35,6 +35,7 @@ from docker_monitor.stats_history import (
     ContainerStatsHistoryBuffer,
     live_buffer_max_age_seconds,
 )
+from docker_monitor.auto_restart_gate import auto_restart_block_reason, blackout_block_reason, container_block_reason
 from docker_monitor.container_discovery import ContainerDiscovery
 from docker_monitor.state_manager import StateManager
 from docker_monitor.operations import ContainerOperations
@@ -291,7 +292,7 @@ class DockerMonitor:
         self.notification_settings = NotificationSettings()
         self.auto_restart_status: Dict[str, bool] = {}
         self.restart_attempts: Dict[str, int] = {}
-        self.restarting_containers: Dict[str, bool] = {}  # Track containers currently being restarted
+        self.restarting_containers: Dict[str, object] = {}  # Reservation token per container being restarted
         self.monitoring_task: Optional[asyncio.Task] = None
 
         # Reconnection tracking with exponential backoff
@@ -1762,69 +1763,28 @@ class DockerMonitor:
                     )
                     task.add_done_callback(_handle_task_exception)
 
-            # Event-driven auto-restart: Check if container needs auto-restart on 'die' events
-            if action == 'die':
-                # Skip backup containers (created during updates with -dockmon-backup- suffix)
-                if '-dockmon-backup-' in container_name:
-                    logger.debug(f"Skipping auto-restart for {container_name} - backup container")
+            if action == 'die' and self._get_auto_restart_status(host_id, container_id):
+                reason = auto_restart_block_reason(self, host_id, container_id, container_name)
+                if reason:
+                    logger.info(f"Skipping auto-restart for {container_name}: {reason}")
                     return
 
-                # Check if container is being updated - skip auto-restart to avoid conflicts
-                is_updating = False
-                try:
-                    from updates.update_executor import get_update_executor
-                    update_executor = get_update_executor()
-                    is_updating = update_executor.is_container_updating(host_id, container_id, container_name)
-                    if is_updating:
-                        logger.info(f"Skipping auto-restart for {container_name} - container is being updated")
-                except Exception as e:
-                    logger.warning(f"Could not check update status: {e}")
-
-                # Skip auto-restart if container is being updated
-                if is_updating:
+                container = next(
+                    (c for c in self._last_containers
+                     if (c.id == container_id or c.short_id == container_id) and c.host_id == host_id),
+                    None,
+                )
+                if not container:
+                    logger.warning(f"Container {container_name} not found in cache for event-driven auto-restart")
                     return
 
-                # Get container from cache to check auto-restart status
-                auto_restart_enabled = self._get_auto_restart_status(host_id, container_id)
-
-                if auto_restart_enabled:
-                    # Find container in cache
-                    # Note: Events use short_id (12 chars), containers have both id (64 chars) and short_id
-                    container = None
-                    for c in self._last_containers:
-                        # Match against both full ID and short ID
-                        if (c.id == container_id or c.short_id == container_id) and c.host_id == host_id:
-                            container = c
-                            break
-
-                    if container:
-                        # 'die' event means container just died - don't wait for cache to update
-                        # Restart immediately for instant response
-                        container_key = make_composite_key(host_id, container_id)
-
-                        # Atomically check and set the restarting flag to prevent duplicate restarts (with lock)
-                        async with self._state_lock:
-                            is_restarting = self.restarting_containers.get(container_key, False)
-                            if not is_restarting:
-                                attempts = self.restart_attempts.get(container_key, 0)
-                                if attempts < self.settings.max_retries:
-                                    # Set restarting flag BEFORE spawning task to prevent race condition
-                                    self.restarting_containers[container_key] = True
-                                    should_restart = True
-                                else:
-                                    should_restart = False
-                            else:
-                                should_restart = False
-
-                        # Spawn restart task outside lock (IO operations shouldn't hold locks)
-                        if should_restart:
-                            logger.info(f"Auto-restart triggered by 'die' event for {container_name} (attempt {attempts + 1}/{self.settings.max_retries})")
-                            task = asyncio.create_task(
-                                self.auto_restart_container(container)
-                            )
-                            task.add_done_callback(_handle_task_exception)
-                    else:
-                        logger.warning(f"Container {container_name} not found in cache for event-driven auto-restart")
+                container_key = make_composite_key(host_id, container_id)
+                reservation = await self._reserve_auto_restart(container_key)
+                if reservation:
+                    attempts = self.restart_attempts.get(container_key, 0)
+                    logger.info(f"Auto-restart triggered by 'die' event for {container_name} (attempt {attempts + 1}/{self.settings.max_retries})")
+                    task = asyncio.create_task(self.auto_restart_container(container, reservation))
+                    task.add_done_callback(_handle_task_exception)
 
         except Exception as e:
             logger.error(f"Error handling Docker event from Go service: {e}")
@@ -1943,38 +1903,7 @@ class DockerMonitor:
                         self._container_state_timestamps[container_key] = datetime.now(timezone.utc)
                         self._container_state_sources[container_key] = 'poll'
 
-                # Auto-restart reconciliation (safety net - events handle primary auto-restart)
-                # This catches containers that need restart if 'die' event was missed
-                for container in containers:
-                    # Skip backup containers (created during updates with -dockmon-backup- suffix)
-                    if '-dockmon-backup-' in container.name:
-                        continue
-
-                    if (container.status == "exited" and
-                        self._get_auto_restart_status(container.host_id, container.short_id)):
-
-                        # Use host_id:container_id as key to prevent collisions between hosts
-                        container_key = make_composite_key(container.host_id, container.short_id)
-
-                        # Atomically check and set restart flag (with lock)
-                        async with self._state_lock:
-                            attempts = self.restart_attempts.get(container_key, 0)
-                            is_restarting = self.restarting_containers.get(container_key, False)
-
-                            if attempts < self.settings.max_retries and not is_restarting:
-                                self.restarting_containers[container_key] = True
-                                should_restart = True
-                            else:
-                                should_restart = False
-
-                        # Spawn restart task outside lock
-                        if should_restart:
-                            # This should be rare - events should trigger auto-restart immediately
-                            logger.info(f"Auto-restart reconciliation triggered for {container.name} (polling safety net)")
-                            task = asyncio.create_task(
-                                self.auto_restart_container(container)
-                            )
-                            task.add_done_callback(_handle_task_exception)
+                await self._reconcile_auto_restarts(containers)
 
                 # V1 alert processor removed - v2 uses event-driven alerts via handle_container_event()
                 # Container state changes are detected via Docker events in _handle_go_event()
@@ -2154,27 +2083,78 @@ class DockerMonitor:
             interval = self.settings.polling_interval if has_viewers else 10
             await asyncio.sleep(interval)
 
-    async def auto_restart_container(self, container: Container):
-        """Attempt to auto-restart a container"""
+    async def _reserve_auto_restart(self, container_key: str) -> Optional[object]:
+        """Claim the container's restart slot; returns the token the restart task must hold, or None."""
+        async with self._state_lock:
+            if self.restarting_containers.get(container_key):
+                return None
+            if self.restart_attempts.get(container_key, 0) >= self.settings.max_retries:
+                return None
+            reservation = object()
+            self.restarting_containers[container_key] = reservation
+            return reservation
+
+    async def _reconcile_auto_restarts(self, containers: List[Container]):
+        """Polling safety net: restart exited auto-restart containers whose 'die' event was missed.
+
+        Also how containers stopped during a blackout come back once it ends, and the
+        only exit-based auto-restart for agent hosts (their die events don't reach
+        _handle_docker_event).
+        """
+        candidates = [
+            c for c in containers
+            if c.status == "exited" and self._get_auto_restart_status(c.host_id, c.short_id)
+            and not container_block_reason(c.host_id, c.short_id, c.name)
+        ]
+        if not candidates:
+            return
+        reason = blackout_block_reason(self)
+        if reason:
+            logger.debug(f"Auto-restart reconciliation paused: {reason}")
+            return
+
+        for container in candidates:
+            reservation = await self._reserve_auto_restart(make_composite_key(container.host_id, container.short_id))
+            if reservation:
+                logger.info(f"Auto-restart reconciliation triggered for {container.name} (polling safety net)")
+                task = asyncio.create_task(self.auto_restart_container(container, reservation))
+                task.add_done_callback(_handle_task_exception)
+
+    async def auto_restart_container(self, container: Container, reservation: object):
+        """Attempt to auto-restart a container; `reservation` is the token from _reserve_auto_restart."""
         container_id = container.short_id
-        # Use host_id:container_id as key to prevent collisions between hosts
         container_key = make_composite_key(container.host_id, container_id)
-
-        self.restart_attempts[container_key] = self.restart_attempts.get(container_key, 0) + 1
-        attempt = self.restart_attempts[container_key]
-
-        correlation_id = self.event_logger.create_correlation_id()
-
-        logger.info(
-            f"Auto-restart attempt {attempt}/{self.settings.max_retries} "
-            f"for container '{container.name}' on host '{container.host_name}'"
-        )
-
-        # Wait before attempting restart (skip delay for first attempt for instant response)
-        if attempt > 1:
-            await asyncio.sleep(self.settings.retry_delay)
+        attempt = self.restart_attempts.get(container_key, 0)
+        correlation_id = None
 
         try:
+            # First attempt is immediate; retries wait.
+            if attempt > 0:
+                await asyncio.sleep(self.settings.retry_delay)
+
+            # Disabling auto-restart, stale-key cleanup or a newer reservation during the sleep all
+            # replace our token; the newer owner (if any) does the work.
+            if self.restarting_containers.get(container_key) is not reservation:
+                logger.debug(f"Auto-restart for {container.name} superseded, not dispatching")
+                return
+            if not self._get_auto_restart_status(container.host_id, container_id):
+                return
+            attempt = self.restart_attempts.get(container_key, 0)
+            if attempt >= self.settings.max_retries:
+                return
+            reason = auto_restart_block_reason(self, container.host_id, container_id, container.name)
+            if reason:
+                logger.info(f"Skipping auto-restart for {container.name}: {reason}")
+                return
+
+            attempt += 1
+            self.restart_attempts[container_key] = attempt
+            correlation_id = self.event_logger.create_correlation_id()
+            logger.info(
+                f"Auto-restart attempt {attempt}/{self.settings.max_retries} "
+                f"for container '{container.name}' on host '{container.host_name}'"
+            )
+
             # Use start instead of restart since we know the container is stopped (from 'die' event)
             # This avoids unnecessary kill/die events that restart would generate
             # Docker API accepts short IDs
@@ -2232,8 +2212,8 @@ class DockerMonitor:
                     }
                 })
         finally:
-            # Always clear the restarting flag when done (success or failure)
-            self.restarting_containers[container_key] = False
+            if self.restarting_containers.get(container_key) is reservation:
+                del self.restarting_containers[container_key]
 
     def _load_persistent_config(self):
         """Load saved configuration from database"""

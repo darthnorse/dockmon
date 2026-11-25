@@ -17,7 +17,7 @@ import asyncio
 import logging
 import re
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import docker
 from database import (
     DatabaseManager,
@@ -79,6 +79,8 @@ class UpdateExecutor:
         self.updating_containers = set()  # Track containers being updated
         # (host_id, name): IDs change during a recreate and the discovery cache can be stale; names don't.
         self._recreating_dependents = set()
+        # Refcounted: two updates can claim the same name, and one ending must not drop the other's claim.
+        self._updating_names: Dict[Tuple[str, str], int] = {}
         self._update_lock = threading.Lock()
 
         # Initialize Go update service client
@@ -152,7 +154,8 @@ class UpdateExecutor:
             return True
         if not container_name:
             return False
-        return (host_id, _TEMP_SUFFIX.sub("", container_name)) in self._recreating_dependents
+        key = (host_id, _TEMP_SUFFIX.sub("", container_name))
+        return key in self._recreating_dependents or key in self._updating_names
 
     def _get_registry_credentials(self, image_name: str) -> Optional[Dict[str, str]]:
         """Get credentials for registry from image name."""
@@ -335,6 +338,8 @@ class UpdateExecutor:
 
         dependents: List[Container] = []
         dependent_keys = set()
+        container_name = container_id
+        claimed_name = None
         try:
             dependents = await self._find_recreated_dependents(host_id, container_id)
             dependent_keys = {(host_id, d.name) for d in dependents}
@@ -361,6 +366,12 @@ class UpdateExecutor:
                 logger.warning(f"Blocked self-update for DockMon container '{container_name}'")
                 await self.event_emitter.emit_failed(host_id, container_id, container_name, error_message)
                 return False
+
+            # The replacement gets a new id under the same name; auto-restart must leave it alone too.
+            if container_info and container_info.get("name"):
+                claimed_name = (host_id, container_info["name"])
+                with self._update_lock:
+                    self._updating_names[claimed_name] = self._updating_names.get(claimed_name, 0) + 1
 
             # Create update context
             context = UpdateContext(
@@ -460,6 +471,12 @@ class UpdateExecutor:
             with self._update_lock:
                 self.updating_containers.discard(composite_key)
                 self._recreating_dependents -= dependent_keys
+                if claimed_name:
+                    remaining = self._updating_names.get(claimed_name, 0) - 1
+                    if remaining > 0:
+                        self._updating_names[claimed_name] = remaining
+                    else:
+                        self._updating_names.pop(claimed_name, None)
 
             await self._alert_on_dependents_left_down(host_id, dependents)
 

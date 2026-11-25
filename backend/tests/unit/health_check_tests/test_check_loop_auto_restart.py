@@ -21,7 +21,7 @@ def _config(current_status: str) -> SimpleNamespace:
         method="GET", expected_status_codes="200", timeout_seconds=10, check_interval_seconds=60,
         follow_redirects=False, verify_ssl=True, headers_json=None, auth_config_json=None,
         auto_restart_on_failure=True, failure_threshold=3, success_threshold=1, max_restart_attempts=3,
-        restart_retry_delay_seconds=120, current_status=current_status, enabled=True,
+        restart_retry_delay_seconds=120, current_status=current_status, enabled=True, container_name="plex",
     )
 
 
@@ -37,7 +37,7 @@ def _checker(current_status: str, status_after_check: str, monkeypatch) -> HttpH
     checker = HttpHealthChecker(Mock(), db)
     checker.running = True
     checker._perform_check = AsyncMock(return_value=status_after_check)
-    checker._trigger_auto_restart = AsyncMock()
+    checker.trigger_auto_restart = AsyncMock()
 
     async def stop_after_one_pass(_seconds):
         checker.running = False
@@ -50,18 +50,18 @@ def _checker(current_status: str, status_after_check: str, monkeypatch) -> HttpH
 async def test_recovery_does_not_restart_again(monkeypatch):
     checker = _checker("unhealthy", "healthy", monkeypatch)
     await checker._check_loop("host-1:abc123def456")
-    checker._trigger_auto_restart.assert_not_awaited()
+    checker.trigger_auto_restart.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_staying_unhealthy_retries_the_restart(monkeypatch):
     checker = _checker("unhealthy", "unhealthy", monkeypatch)
     await checker._check_loop("host-1:abc123def456")
-    checker._trigger_auto_restart.assert_awaited_once()
+    checker.trigger_auto_restart.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_a_fresh_failure_is_left_to_the_state_change_restart(monkeypatch):
     checker = _checker("healthy", "unhealthy", monkeypatch)
     await checker._check_loop("host-1:abc123def456")
-    checker._trigger_auto_restart.assert_not_awaited()
+    checker.trigger_auto_restart.assert_not_awaited()

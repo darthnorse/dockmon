@@ -21,6 +21,7 @@ from database import ContainerHttpHealthCheck
 from event_bus import Event, EventType, get_event_bus
 from utils.url_validation import is_ssrf_target
 from utils.keys import make_composite_key
+from docker_monitor.auto_restart_gate import auto_restart_block_reason
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ class HttpHealthChecker:
         # Track last restart timestamp per container (v2.0.2+)
         # Format: {container_id: timestamp}
         self.last_restart_time: Dict[str, float] = {}
+
+        # Agent results arrive concurrently, so a second failing result must not restart a container mid-restart.
+        self._restart_in_flight: Set[str] = set()
 
         # Cache container info to avoid O(n) lookups on every state change
         # Format: {composite_container_id: container_object}
@@ -121,10 +125,7 @@ class HttpHealthChecker:
                 # Use pop() instead of del for safe removal (task may have already removed itself)
                 self.check_tasks.pop(container_id, None)
 
-            # Clean up all restart tracking for this container to prevent memory leaks
-            self.restart_history.pop(container_id, None)
-            self.restart_episode_attempts.pop(container_id, None)  # v2.0.2+
-            self.last_restart_time.pop(container_id, None)  # v2.0.2+
+            self.forget_restart_state(container_id)
 
         # Start new checks
         for container_id in enabled_check_ids - current_check_ids:
@@ -162,6 +163,7 @@ class HttpHealthChecker:
                             'headers_json': config.headers_json,
                             'auth_config_json': config.auth_config_json,
                             'auto_restart_on_failure': config.auto_restart_on_failure,
+                            'container_name': config.container_name,
                             'failure_threshold': config.failure_threshold,
                             'success_threshold': getattr(config, 'success_threshold', 1),  # Default to 1 for backwards compatibility
                             'max_restart_attempts': getattr(config, 'max_restart_attempts', 3),  # v2.0.2+ (default for backwards compatibility)
@@ -177,7 +179,7 @@ class HttpHealthChecker:
                     # by the state-change path in _update_check_state.
                     still_unhealthy = config_data['current_status'] == 'unhealthy' and status_after_check == 'unhealthy'
                     if still_unhealthy and config_data['auto_restart_on_failure']:
-                        await self._trigger_auto_restart(
+                        await self.trigger_auto_restart(
                             config_data['host_id'],
                             container_id,
                             config_data
@@ -401,6 +403,7 @@ class HttpHealthChecker:
                 'new_status': new_status,
                 'error_message': error_message,
                 'auto_restart_on_failure': check.auto_restart_on_failure,
+                'container_name': check.container_name,
                 'max_restart_attempts': check.max_restart_attempts,  # v2.0.2+
                 'restart_retry_delay_seconds': check.restart_retry_delay_seconds,  # v2.0.2+
                 'health_check_url': check.url,
@@ -411,16 +414,15 @@ class HttpHealthChecker:
 
         # Session is now closed - safe for async operations
         if old_status != new_status:
-            # Reset episode attempts when service recovers (v2.0.2+)
             if new_status == 'healthy':
-                self._reset_episode_attempts(container_id)
+                self.reset_episode_attempts(container_id)
 
             # Emit event on state change
             await self._emit_health_change_event(event_data)
 
             # Auto-restart on failure
-            if new_status == 'unhealthy' and event_data['auto_restart_on_failure']:
-                await self._trigger_auto_restart(event_data['host_id'], container_id, event_data)
+            if new_status == 'unhealthy':
+                await self.trigger_auto_restart(event_data['host_id'], container_id, event_data)
 
         return new_status
 
@@ -487,35 +489,41 @@ class HttpHealthChecker:
 
         return self._container_cache.get(container_id)
 
-    async def _trigger_auto_restart(self, host_id: str, container_id: str, event_data: dict):
+    async def trigger_auto_restart(self, host_id: str, container_id: str, event_data: dict):
         """
-        Trigger automatic container restart on health failure (v2.0.2+ with retry logic)
+        Restart an unhealthy container, within its episode budget, cooldown and storm cap.
+
+        Shared by backend checks and agent-reported results. A restart blocked by a
+        blackout window or an update consumes nothing, so the next failing result
+        after the block lifts restarts it.
 
         Args:
             host_id: Docker host ID
             container_id: Composite container ID (host_id:short_id)
-            event_data: Health check event data including retry configuration
+            event_data: auto_restart_on_failure, max_restart_attempts,
+                restart_retry_delay_seconds and container_name (may be None)
         """
         try:
-            # Extract configuration from event_data
+            if not event_data.get('auto_restart_on_failure'):
+                return
+
             max_attempts = event_data.get('max_restart_attempts', 3)
             retry_delay = event_data.get('restart_retry_delay_seconds', 120)
 
-            # Extract short container ID from composite key
             if ':' not in container_id:
                 logger.error(f"Invalid container_id format (missing colon): {container_id}")
                 return
 
             _, short_id = container_id.split(':', 1)
 
+            if container_id in self._restart_in_flight:
+                logger.debug(f"Restart for {container_id} still in progress, not starting another")
+                return
+
             # Check 10-minute sliding window (safety net - prevents restart storms)
             now = time.time()
-            if container_id not in self.restart_history:
-                self.restart_history[container_id] = []
-
-            # Clean old history (older than 10 minutes)
             self.restart_history[container_id] = [
-                ts for ts in self.restart_history[container_id]
+                ts for ts in self.restart_history.get(container_id, [])
                 if now - ts < 600
             ]
 
@@ -529,7 +537,6 @@ class HttpHealthChecker:
                 )
                 return
 
-            # Check episode-specific attempts (v2.0.2+)
             episode_attempts = self.restart_episode_attempts.get(container_id, 0)
 
             if episode_attempts >= max_attempts:
@@ -545,38 +552,59 @@ class HttpHealthChecker:
                 time_since_last = now - last_restart
 
                 if time_since_last < retry_delay:
-                    # Too soon, delay not elapsed yet
                     logger.debug(
                         f"Restart attempt {episode_attempts + 1} for {container_id} "
                         f"delayed: {int(retry_delay - time_since_last)}s remaining"
                     )
                     return
 
-            # Perform restart
+            # Last: it reads settings from the database, so only results that would restart pay for it.
+            container_name = self._container_name(host_id, short_id, event_data)
+            reason = auto_restart_block_reason(self.monitor, host_id, short_id, container_name)
+            if reason:
+                logger.info(f"Skipping auto-restart of unhealthy {container_name or container_id}: {reason}")
+                return
+
             logger.info(
                 f"Auto-restarting unhealthy container {container_id} "
                 f"(episode attempt {episode_attempts + 1}/{max_attempts}, "
                 f"10min window: {len(self.restart_history[container_id]) + 1}/12)"
             )
 
-            # Record this restart attempt
             self.restart_episode_attempts[container_id] = episode_attempts + 1
             self.last_restart_time[container_id] = now
             self.restart_history[container_id].append(now)
 
-            # Restart the container (async operation - already runs Docker calls in thread pool)
-            await self.monitor.restart_container(host_id, short_id)
+            self._restart_in_flight.add(container_id)
+            try:
+                await self.monitor.restart_container(host_id, short_id)
+            finally:
+                self._restart_in_flight.discard(container_id)
 
         except Exception as e:
             logger.error(f"Failed to auto-restart container {container_id}: {e}", exc_info=True)
 
-    def _reset_episode_attempts(self, container_id: str):
-        """
-        Reset restart attempt counter when service recovers (v2.0.2+)
+    def _container_name(self, host_id: str, short_id: str, event_data: dict) -> Optional[str]:
+        """The check's stored name, else the cached container's (rows before v2.2.3 have none)."""
+        if event_data.get('container_name'):
+            return event_data['container_name']
+        try:
+            for container in self.monitor.get_last_containers():
+                if container.host_id == host_id and container.short_id == short_id:
+                    return container.name
+        except Exception as e:
+            logger.debug(f"Container cache unavailable for {host_id}:{short_id}: {e}")
+        return None
 
-        Called when health check status transitions from unhealthy → healthy.
-        This allows a fresh set of restart attempts for the next unhealthy episode.
-        """
+    def forget_restart_state(self, container_id: str):
+        """Drop restart tracking for a check that was removed, disabled or moved between backend and agent."""
+        self.restart_history.pop(container_id, None)
+        self.restart_episode_attempts.pop(container_id, None)
+        self.last_restart_time.pop(container_id, None)
+        self._restart_in_flight.discard(container_id)
+
+    def reset_episode_attempts(self, container_id: str):
+        """Give the next unhealthy episode a fresh restart budget once the service recovers."""
         if container_id in self.restart_episode_attempts:
             logger.info(
                 f"Resetting restart episode counter for {container_id} "

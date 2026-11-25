@@ -322,5 +322,53 @@ class TestEventAutoRestartUsesTheName:
                 patch("docker_monitor.monitor.get_event_bus"):
             await monitor._handle_docker_event(event)
 
-        assert "Skipping auto-restart for qbittorrent - container is being updated" in caplog.text
-        monitor._get_auto_restart_status.assert_not_called()
+        assert "Skipping auto-restart for qbittorrent: update in progress" in caplog.text
+
+
+NEW_PROVIDER_ID = "2d98600a8ce6"
+
+
+class TestUpdateTargetTrackedByName:
+    @pytest.mark.asyncio
+    async def test_the_replacement_is_covered_by_name_until_the_update_ends(self):
+        executor = make_executor([[provider()], [provider()]])
+        seen = {}
+
+        def during():
+            seen["replacement"] = executor.is_container_updating(HOST, NEW_PROVIDER_ID, "gluetun")
+            seen["other_host"] = executor.is_container_updating(OTHER_HOST, NEW_PROVIDER_ID, "gluetun")
+
+        await run_update(executor, during)
+
+        assert seen == {"replacement": True, "other_host": False}
+        assert not executor.is_container_updating(HOST, NEW_PROVIDER_ID, "gluetun")
+
+    @pytest.mark.asyncio
+    async def test_one_update_ending_keeps_a_concurrent_claim_on_the_same_name(self):
+        executor = make_executor([[provider()], [provider()]])
+        executor._updating_names[(HOST, "gluetun")] = 1
+
+        await run_update(executor)
+
+        assert executor.is_container_updating(HOST, NEW_PROVIDER_ID, "gluetun")
+
+    @pytest.mark.asyncio
+    async def test_without_a_discovered_name_nothing_is_claimed_by_id(self):
+        executor = make_executor([[provider()], [provider()]])
+        executor._get_container_info = AsyncMock(return_value=None)
+        seen = {}
+
+        def during():
+            seen["names"] = dict(executor._updating_names)
+
+        await run_update(executor, during)
+
+        assert seen["names"] == {}
+
+    @pytest.mark.asyncio
+    async def test_a_host_lookup_failure_before_the_name_is_known_fails_cleanly(self):
+        executor = make_executor([[provider()]])
+        executor.db.get_session.side_effect = RuntimeError("database is locked")
+
+        assert await run_update(executor) is False
+        executor._re_evaluate_alerts_after_update.assert_awaited_once_with(HOST, PROVIDER_ID, PROVIDER_ID)

@@ -45,6 +45,8 @@ def mock_monitor():
     monitor.hosts = {}
     monitor.restart_container = AsyncMock()
     monitor.get_containers = AsyncMock(return_value=[])
+    monitor.get_last_containers.return_value = []
+    monitor.notification_service.blackout_manager.blackout_state.return_value = (False, None)
     return monitor
 
 
@@ -68,11 +70,12 @@ class TestEpisodeBasedRetries:
         """
         container_id = 'host-001:test12345678'
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: Restart triggered (called with positional args)
         mock_monitor.restart_container.assert_called_once_with('host-001', 'test12345678')
@@ -101,11 +104,12 @@ class TestEpisodeBasedRetries:
         ]
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,  # Max is 3
             'restart_retry_delay_seconds': 60,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: NO restart triggered (max attempts reached)
         mock_monitor.restart_container.assert_not_called()
@@ -127,7 +131,7 @@ class TestEpisodeBasedRetries:
         checker.last_restart_time[container_id] = time.time() - 300
 
         # Trigger recovery (called from _update_check_state when status changes to healthy)
-        checker._reset_episode_attempts(container_id)
+        checker.reset_episode_attempts(container_id)
 
         # Assert: Episode counter removed (deleted from dict)
         assert container_id not in checker.restart_episode_attempts
@@ -154,11 +158,12 @@ class TestRetryDelayEnforcement:
         checker.restart_history[container_id] = [time.time() - 10]
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,  # Must wait 60 seconds
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: NO restart triggered (delay not elapsed)
         mock_monitor.restart_container.assert_not_called()
@@ -178,11 +183,12 @@ class TestRetryDelayEnforcement:
         checker.restart_history[container_id] = [time.time() - 65]
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: Restart triggered (delay elapsed)
         mock_monitor.restart_container.assert_called_once()
@@ -203,11 +209,12 @@ class TestRetryDelayEnforcement:
         assert container_id not in checker.restart_episode_attempts
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: Restart triggered immediately (first attempt)
         mock_monitor.restart_container.assert_called_once()
@@ -241,11 +248,12 @@ class TestSlidingWindowSafetyNet:
         ]
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 10,  # Episode limit is high
             'restart_retry_delay_seconds': 1,  # Delay is short
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: NO restart triggered (sliding window limit reached)
         mock_monitor.restart_container.assert_not_called()
@@ -271,11 +279,12 @@ class TestSlidingWindowSafetyNet:
         ]
 
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 10,
             'restart_retry_delay_seconds': 1,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: Restart triggered (only 11 in sliding window after cleanup)
         mock_monitor.restart_container.assert_called_once()
@@ -292,11 +301,12 @@ class TestRestartExecution:
         """
         container_id = 'host-001:test12345678'
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,
         }
 
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: Correct restart call (positional args)
         mock_monitor.restart_container.assert_called_once_with('host-001', 'test12345678')
@@ -307,19 +317,20 @@ class TestRestartExecution:
         """
         container_id = 'host-001:test12345678'
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 1,
         }
 
         # First restart
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
         assert len(checker.restart_history[container_id]) == 1
 
         # Wait for retry delay
         time.sleep(1.1)
 
         # Second restart
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: restart_history list updated
         assert len(checker.restart_history[container_id]) == 2
@@ -330,12 +341,13 @@ class TestRestartExecution:
         """
         container_id = 'invalid_no_colon'  # Missing colon separator
         event_data = {
+            'auto_restart_on_failure': True,
             'max_restart_attempts': 3,
             'restart_retry_delay_seconds': 60,
         }
 
         # Should not raise exception
-        await checker._trigger_auto_restart('host-001', container_id, event_data)
+        await checker.trigger_auto_restart('host-001', container_id, event_data)
 
         # Assert: No restart attempted
         mock_monitor.restart_container.assert_not_called()

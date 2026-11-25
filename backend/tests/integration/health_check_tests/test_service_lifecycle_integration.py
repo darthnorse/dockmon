@@ -271,7 +271,7 @@ class TestResetEpisodeAttempts:
 
     async def test_reset_episode_attempts_removes_counter(self, checker):
         """
-        Test that _reset_episode_attempts removes the counter (deletes from dict).
+        Test that reset_episode_attempts removes the counter (deletes from dict).
         """
         container_id = 'host-001:test12345678'
 
@@ -280,7 +280,7 @@ class TestResetEpisodeAttempts:
         checker.last_restart_time[container_id] = time.time()
 
         # Reset
-        checker._reset_episode_attempts(container_id)
+        checker.reset_episode_attempts(container_id)
 
         # Assert: Counter removed from dict
         assert container_id not in checker.restart_episode_attempts
@@ -288,7 +288,7 @@ class TestResetEpisodeAttempts:
 
     async def test_reset_episode_attempts_on_new_container(self, checker):
         """
-        Test that _reset_episode_attempts works on container with no history (no-op).
+        Test that reset_episode_attempts works on container with no history (no-op).
         """
         container_id = 'host-001:new12345678'
 
@@ -296,7 +296,7 @@ class TestResetEpisodeAttempts:
         assert container_id not in checker.restart_episode_attempts
 
         # Reset (should not raise error - it's a no-op)
-        checker._reset_episode_attempts(container_id)
+        checker.reset_episode_attempts(container_id)
 
         # Assert: Still not in dict (no-op)
         assert container_id not in checker.restart_episode_attempts

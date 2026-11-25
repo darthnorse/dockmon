@@ -1,6 +1,6 @@
 /**
  * BlackoutWindowsSection Component
- * Manage blackout windows for suppressing alerts during maintenance
+ * Manage blackout windows that suppress alerts and pause DockMon auto-restart during maintenance
  */
 
 import { useState } from 'react'
@@ -221,7 +221,7 @@ export function BlackoutWindowsSection() {
     <fieldset disabled={!canManage} className="space-y-4 disabled:opacity-60">
       <div className="flex items-center justify-between">
         <p className="text-xs text-gray-400">
-          Suppress alert notifications during scheduled maintenance windows
+          Suppress alert notifications and pause DockMon auto-restart during scheduled maintenance windows
         </p>
         <button
           onClick={() => setView('create')}
@@ -236,7 +236,7 @@ export function BlackoutWindowsSection() {
         <div className="text-center py-8">
           <Moon className="h-12 w-12 text-gray-600 mx-auto mb-3" />
           <p className="text-gray-400 mb-2">No blackout windows configured</p>
-          <p className="text-sm text-gray-500">Add a window to suppress alerts during maintenance</p>
+          <p className="text-sm text-gray-500">Add a window to suppress alerts and pause auto-restart during maintenance</p>
         </div>
       ) : (
         <div className="space-y-3">

@@ -15,7 +15,6 @@ This module handles:
 
 import asyncio
 import logging
-import re
 import threading
 from typing import Dict, List, Optional, Tuple
 import docker
@@ -27,6 +26,7 @@ from database import (
 )
 from utils.async_docker import async_docker_call
 from utils.keys import make_composite_key
+from utils.update_names import TEMP_SUFFIX
 from utils.cache import CACHE_REGISTRY
 from updates.dependency_analyzer import network_ref_of, recreated_dependents, update_layers
 from updates.container_validator import ContainerValidator, ValidationResult
@@ -49,7 +49,6 @@ logger = logging.getLogger(__name__)
 # Maximum concurrent updates to prevent resource exhaustion
 MAX_CONCURRENT_UPDATES = 5
 
-_TEMP_SUFFIX = re.compile(r"-dockmon-temp-\d+$")
 _DOWN_STATES = ("stopped", "exited", "dead")
 
 
@@ -154,7 +153,7 @@ class UpdateExecutor:
             return True
         if not container_name:
             return False
-        key = (host_id, _TEMP_SUFFIX.sub("", container_name))
+        key = (host_id, TEMP_SUFFIX.sub("", container_name))
         return key in self._recreating_dependents or key in self._updating_names
 
     def _get_registry_credentials(self, image_name: str) -> Optional[Dict[str, str]]:
@@ -739,7 +738,7 @@ class UpdateExecutor:
             return
         for container in containers:
             # restoreOldDependent ignores a failed rename back, leaving it under its temp name
-            if _TEMP_SUFFIX.sub("", container.name) not in was_running:
+            if TEMP_SUFFIX.sub("", container.name) not in was_running:
                 continue
             # "restarting" would clear stop alerts; only states the stop rule matches are down
             if container.state not in _DOWN_STATES:

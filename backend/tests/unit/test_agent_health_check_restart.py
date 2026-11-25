@@ -126,13 +126,13 @@ async def test_recovery_resets_the_episode():
 
 
 @pytest.mark.asyncio
-async def test_auto_restart_turned_off_is_passed_through():
+async def test_auto_restart_off_schedules_nothing():
     handler = make_handler(make_row(auto_restart_on_failure=False))
 
     await deliver(handler, healthy=False)
 
-    (call,) = restart_calls(handler)
-    assert call.args[2]["auto_restart_on_failure"] is False
+    assert restart_calls(handler) == []
+    assert handler._restart_tasks == set()
 
 
 @pytest.mark.asyncio

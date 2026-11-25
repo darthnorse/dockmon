@@ -7,14 +7,12 @@ container once the block lifts.
 """
 
 import logging
-import re
 from typing import Optional
 
 from utils.container_id import normalize_container_id
+from utils.update_names import is_update_helper_name
 
 logger = logging.getLogger(__name__)
-
-_UPDATE_HELPER_NAME = re.compile(r"-dockmon-backup-|-dockmon-temp-\d+$")
 
 
 def blackout_block_reason(monitor) -> Optional[str]:
@@ -39,7 +37,7 @@ def container_block_reason(host_id: str, container_id: str, container_name: Opti
     Fails open on an update-lookup error, matching the die handler's long-standing
     behaviour: a broken lookup must not silently disable auto-restart everywhere.
     """
-    if container_name and _UPDATE_HELPER_NAME.search(container_name):
+    if container_name and is_update_helper_name(container_name):
         return "update helper container"
     # Local import: update_executor -> agent_executor -> agent -> websocket_handler -> this module.
     from updates.update_executor import get_update_executor

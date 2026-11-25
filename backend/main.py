@@ -3937,10 +3937,10 @@ async def update_http_health_check(
                 details={'url': config.url, 'method': config.method, 'enabled': config.enabled, 'check_from': config.check_from},
                 **get_client_info(request))
 
-    # Push config to agent if needed (after commit, outside session)
     if old_check_from != config.check_from or old_enabled != config.enabled:
         _forget_health_restart_state(composite_key)
 
+    # Push config to agent if needed (after commit, outside session)
     if config.check_from == 'agent':
         # Push updated config to agent
         await push_health_check_config_to_agent(host_id, container_id, db_manager=monitor.db)
@@ -3986,9 +3986,9 @@ async def delete_http_health_check(
                     details={'url': check_url},
                     **get_client_info(request))
 
-    # Remove from agent if it was agent-based
     _forget_health_restart_state(composite_key)
 
+    # Remove from agent if it was agent-based
     if was_agent_based:
         await remove_health_check_config_from_agent(host_id, container_id)
 

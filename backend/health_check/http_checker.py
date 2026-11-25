@@ -26,6 +26,16 @@ from docker_monitor.auto_restart_gate import auto_restart_block_reason
 logger = logging.getLogger(__name__)
 
 
+def restart_policy(check: ContainerHttpHealthCheck) -> dict:
+    """The fields trigger_auto_restart reads, from a health-check row (read inside its session)."""
+    return {
+        'auto_restart_on_failure': check.auto_restart_on_failure,
+        'max_restart_attempts': getattr(check, 'max_restart_attempts', 3),
+        'restart_retry_delay_seconds': getattr(check, 'restart_retry_delay_seconds', 120),
+        'container_name': check.container_name,
+    }
+
+
 class HttpHealthChecker:
     """Background service for HTTP/HTTPS health checks"""
 
@@ -162,13 +172,10 @@ class HttpHealthChecker:
                             'verify_ssl': config.verify_ssl,
                             'headers_json': config.headers_json,
                             'auth_config_json': config.auth_config_json,
-                            'auto_restart_on_failure': config.auto_restart_on_failure,
-                            'container_name': config.container_name,
                             'failure_threshold': config.failure_threshold,
                             'success_threshold': getattr(config, 'success_threshold', 1),  # Default to 1 for backwards compatibility
-                            'max_restart_attempts': getattr(config, 'max_restart_attempts', 3),  # v2.0.2+ (default for backwards compatibility)
-                            'restart_retry_delay_seconds': getattr(config, 'restart_retry_delay_seconds', 120),  # v2.0.2+ (default for backwards compatibility)
                             'current_status': config.current_status,
+                            **restart_policy(config),
                         }
 
                     status_after_check = await self._perform_check(config_data)
@@ -402,14 +409,11 @@ class HttpHealthChecker:
                 'old_status': old_status,
                 'new_status': new_status,
                 'error_message': error_message,
-                'auto_restart_on_failure': check.auto_restart_on_failure,
-                'container_name': check.container_name,
-                'max_restart_attempts': check.max_restart_attempts,  # v2.0.2+
-                'restart_retry_delay_seconds': check.restart_retry_delay_seconds,  # v2.0.2+
                 'health_check_url': check.url,
                 'consecutive_failures': check.consecutive_failures,
                 'failure_threshold': check.failure_threshold,
                 'response_time_ms': check.last_response_time_ms,
+                **restart_policy(check),
             }
 
         # Session is now closed - safe for async operations
@@ -597,11 +601,13 @@ class HttpHealthChecker:
         return None
 
     def forget_restart_state(self, container_id: str):
-        """Drop restart tracking for a check that was removed, disabled or moved between backend and agent."""
+        """Drop restart tracking for a check that was removed, disabled or moved between backend and agent.
+
+        The in-flight marker stays: the restart that owns it releases it when the command finishes.
+        """
         self.restart_history.pop(container_id, None)
         self.restart_episode_attempts.pop(container_id, None)
         self.last_restart_time.pop(container_id, None)
-        self._restart_in_flight.discard(container_id)
 
     def reset_episode_attempts(self, container_id: str):
         """Give the next unhealthy episode a fresh restart budget once the service recovers."""

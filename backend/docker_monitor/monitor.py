@@ -1764,7 +1764,7 @@ class DockerMonitor:
                     task.add_done_callback(_handle_task_exception)
 
             if action == 'die' and self._get_auto_restart_status(host_id, container_id):
-                reason = auto_restart_block_reason(self, host_id, container_id, container_name)
+                reason = container_block_reason(host_id, container_id, container_name)
                 if reason:
                     logger.info(f"Skipping auto-restart for {container_name}: {reason}")
                     return
@@ -2104,6 +2104,7 @@ class DockerMonitor:
         candidates = [
             c for c in containers
             if c.status == "exited" and self._get_auto_restart_status(c.host_id, c.short_id)
+            and self.restart_attempts.get(make_composite_key(c.host_id, c.short_id), 0) < self.settings.max_retries
             and not container_block_reason(c.host_id, c.short_id, c.name)
         ]
         if not candidates:

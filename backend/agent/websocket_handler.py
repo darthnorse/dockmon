@@ -36,6 +36,7 @@ from database import (
     DatabaseManager,
 )
 from event_bus import Event, EventType, get_event_bus
+from health_check.http_checker import restart_policy
 from event_logger import EventCategory, EventType as LogEventType, EventSeverity, EventContext
 from updates.pending_updates import get_pending_updates_registry
 from utils.keys import make_composite_key
@@ -924,13 +925,8 @@ class AgentWebSocketHandler:
 
                     # Every failing result while unhealthy retries, as backend checks do; the
                     # shared policy applies the episode budget, cooldown and blackout gate.
-                    if health_check.current_status == 'unhealthy':
-                        restart_event = {
-                            'auto_restart_on_failure': health_check.auto_restart_on_failure,
-                            'max_restart_attempts': health_check.max_restart_attempts,
-                            'restart_retry_delay_seconds': health_check.restart_retry_delay_seconds,
-                            'container_name': health_check.container_name,
-                        }
+                    if health_check.current_status == 'unhealthy' and health_check.auto_restart_on_failure:
+                        restart_event = restart_policy(health_check)
 
                 session.commit()
 

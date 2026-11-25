@@ -141,3 +141,25 @@ async def test_forgetting_a_check_resets_its_budget():
     assert KEY not in checker.last_restart_time
     await checker.trigger_auto_restart(HOST, KEY, event_data(max_restart_attempts=1))
     assert checker.monitor.restart_container.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_check_mid_restart_keeps_the_in_flight_guard():
+    checker = make_checker()
+    release = asyncio.Event()
+
+    async def slow_restart(*_args):
+        await release.wait()
+        return True
+
+    checker.monitor.restart_container.side_effect = slow_restart
+    first = asyncio.create_task(checker.trigger_auto_restart(HOST, KEY, event_data()))
+    await asyncio.sleep(0)
+
+    checker.forget_restart_state(KEY)
+    await checker.trigger_auto_restart(HOST, KEY, event_data())
+    release.set()
+    await first
+
+    assert checker.monitor.restart_container.await_count == 1
+    assert KEY not in checker._restart_in_flight

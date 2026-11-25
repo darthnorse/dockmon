@@ -90,6 +90,7 @@ class TestDieEvent:
         monitor.start_container.assert_awaited_once_with(HOST, CID)
         assert monitor.restart_attempts[KEY] == 0
         assert KEY not in monitor.restarting_containers
+        assert blackout_reads(monitor) == 1
 
     @pytest.mark.asyncio
     async def test_a_container_without_auto_restart_costs_no_settings_read(self):
@@ -231,6 +232,13 @@ class TestPollingSafetyNet:
     async def test_no_exited_auto_restart_containers_costs_no_settings_read(self):
         monitor = make_monitor()
         await monitor._reconcile_auto_restarts([make_container(status="running")])
+        assert blackout_reads(monitor) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_container_out_of_retries_costs_no_settings_read(self):
+        monitor = make_monitor(blackout=(True, "Nightly"))
+        monitor.restart_attempts[KEY] = monitor.settings.max_retries
+        await monitor._reconcile_auto_restarts([make_container()])
         assert blackout_reads(monitor) == 0
 
     @pytest.mark.asyncio

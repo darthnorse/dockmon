@@ -33,7 +33,7 @@ class StateManager:
         # Note: These get replaced with shared references from DockerMonitor
         self.auto_restart_status: Dict[str, bool] = {}
         self.restart_attempts: Dict[str, int] = {}
-        self.restarting_containers: Dict[str, bool] = {}
+        self.restarting_containers: Dict[str, object] = {}
 
     def get_auto_restart_status(self, host_id: str, container_id: str) -> bool:
         """
@@ -81,7 +81,7 @@ class StateManager:
         self.auto_restart_status[container_key] = enabled
         if not enabled:
             self.restart_attempts[container_key] = 0
-            self.restarting_containers[container_key] = False
+            self.restarting_containers.pop(container_key, None)
 
         # Save to database
         self.db.set_auto_restart(host_id, container_id, container_name, enabled)

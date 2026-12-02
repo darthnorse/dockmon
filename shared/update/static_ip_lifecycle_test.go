@@ -123,19 +123,23 @@ func TestLifecycle_ShortNetworkIDWithStaticIPSurvivesUpdate(t *testing.T) {
 				t.Fatalf("update failed: %s", run.result.Error)
 			}
 			after := env.inspectByName("shortid")
-			var ip string
-			for _, ep := range after.NetworkSettings.Networks {
+			var keys []string
+			for key, ep := range after.NetworkSettings.Networks {
 				if ep.NetworkID == netInfo.ID {
-					ip = ep.IPAddress
+					keys = append(keys, key)
 				}
 			}
-			if ip != lanIP {
+			if len(keys) != 1 || keys[0] != lan {
+				t.Fatalf("want the network listed once as %s, got %v", lan, keys)
+			}
+			if ip := after.NetworkSettings.Networks[lan].IPAddress; ip != lanIP {
 				t.Errorf("want IP %s on %s, got %q", lanIP, lan, ip)
 			}
 			// Docker cannot restart a container that lists one network under two keys.
 			if err := env.cli.ContainerRestart(env.ctx, after.ID, container.StopOptions{}); err != nil {
 				t.Errorf("updated container cannot restart: %v", err)
 			}
+			env.assertNoLeftovers("shortid")
 		})
 	}
 }

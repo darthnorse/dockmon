@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/docker/docker/api/types"
@@ -242,13 +243,13 @@ func extractNetworkConfig(
 		}
 	}
 
-	dropNetworkIDAliases(customNetworks)
+	aliasOf := dropNetworkIDAliases(customNetworks)
 
 	if len(customNetworks) == 0 {
 		return nil, nil, false
 	}
 
-	primaryNetwork := networkModeNetwork(networkMode, customNetworks)
+	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
 	primaryIsNetworkMode := primaryNetwork != ""
 	if !primaryIsNetworkMode {
 		for name := range customNetworks {
@@ -290,43 +291,58 @@ func extractNetworkConfig(
 	return primaryNetConfig, additionalNetworks, primaryIsNetworkMode && primaryNetConfig != nil
 }
 
-// networkModeNetwork returns the custom network that mode names, by network name or (prefix of)
-// network ID, or "" when mode names none of them (bridge, default, or a network the container was
-// disconnected from).
-func networkModeNetwork(mode string, customNetworks map[string]*network.EndpointSettings) string {
+// networkModeNetwork returns the custom network that mode names, by network name, full network ID
+// or a short-ID alias dropNetworkIDAliases removed, or "" when mode names none of them (bridge,
+// default, or a network the container was disconnected from). No bare ID-prefix matching: a
+// disconnected network with a hex name would match an unrelated attached network.
+func networkModeNetwork(mode string, customNetworks map[string]*network.EndpointSettings, aliasOf map[string]string) string {
 	if mode == "" {
 		return ""
+	}
+	if name, ok := aliasOf[mode]; ok {
+		return name
 	}
 	if _, ok := customNetworks[mode]; ok {
 		return mode
 	}
-	match := ""
 	for name, endpoint := range customNetworks {
-		if endpoint != nil && strings.HasPrefix(endpoint.NetworkID, mode) {
-			if match != "" {
-				return ""
-			}
-			match = name
+		if endpoint != nil && endpoint.NetworkID == mode {
+			return name
 		}
 	}
-	return match
+	return ""
 }
 
-// dropNetworkIDAliases removes entries keyed by a network-ID prefix when the same network is also
-// listed by name. Docker lists a network attached via --network <short id> under both keys;
-// keeping both makes the replacement connect the same network twice.
-func dropNetworkIDAliases(networks map[string]*network.EndpointSettings) {
+// dropNetworkIDAliases collapses entries that list the same network twice and returns each removed
+// key mapped to the key kept. Docker lists a network attached via --network <short id> under both
+// the short ID and its name; keeping both makes the replacement connect the same network twice.
+func dropNetworkIDAliases(networks map[string]*network.EndpointSettings) map[string]string {
+	keysByID := make(map[string][]string)
 	for key, endpoint := range networks {
-		if endpoint == nil || !strings.HasPrefix(endpoint.NetworkID, key) {
-			continue
-		}
-		for other, otherEndpoint := range networks {
-			if other != key && otherEndpoint != nil && otherEndpoint.NetworkID == endpoint.NetworkID {
-				delete(networks, key)
-				break
-			}
+		if endpoint != nil && endpoint.NetworkID != "" {
+			keysByID[endpoint.NetworkID] = append(keysByID[endpoint.NetworkID], key)
 		}
 	}
+	aliasOf := make(map[string]string)
+	for id, keys := range keysByID {
+		if len(keys) < 2 {
+			continue
+		}
+		// Keep the key that is not an ID prefix; if every key is one (a network named like a prefix
+		// of its own ID), the shortest is the name.
+		sort.Slice(keys, func(i, j int) bool {
+			iAlias, jAlias := strings.HasPrefix(id, keys[i]), strings.HasPrefix(id, keys[j])
+			if iAlias != jAlias {
+				return !iAlias
+			}
+			return len(keys[i]) < len(keys[j])
+		})
+		for _, alias := range keys[1:] {
+			delete(networks, alias)
+			aliasOf[alias] = keys[0]
+		}
+	}
+	return aliasOf
 }
 
 // buildEndpointConfig creates an EndpointSettings with user-configured values only.

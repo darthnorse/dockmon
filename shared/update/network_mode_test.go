@@ -45,21 +45,25 @@ func twoStaticNetworksInspect(networkMode string) *types.ContainerJSON {
 }
 
 func TestNetworkModeNetwork(t *testing.T) {
+	shortID := lanNetworkID[:12]
 	cases := []struct {
 		name        string
 		networkMode string
+		aliasOf     map[string]string
 		want        string
 	}{
-		{"by name", "lan", "lan"},
-		{"by full network ID", lanNetworkID, "lan"},
-		{"default bridge", "bridge", ""},
-		{"default", "default", ""},
-		{"empty", "", ""},
-		{"network the container was disconnected from", "gone", ""},
+		{"by name", "lan", nil, "lan"},
+		{"by full network ID", lanNetworkID, nil, "lan"},
+		{"by a dropped short-ID alias", shortID, map[string]string{shortID: "lan"}, "lan"},
+		{"default bridge", "bridge", nil, ""},
+		{"default", "default", nil, ""},
+		{"empty", "", nil, ""},
+		{"network the container was disconnected from", "gone", nil, ""},
+		{"hex-named disconnected network is not an ID prefix match", lanNetworkID[:4], nil, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := networkModeNetwork(tc.networkMode, twoStaticNetworksInspect(tc.networkMode).NetworkSettings.Networks)
+			got := networkModeNetwork(tc.networkMode, twoStaticNetworksInspect(tc.networkMode).NetworkSettings.Networks, tc.aliasOf)
 			if got != tc.want {
 				t.Errorf("networkModeNetwork(%q) = %q, want %q", tc.networkMode, got, tc.want)
 			}
@@ -167,38 +171,12 @@ func TestStaticIPMismatch_NothingRequested(t *testing.T) {
 // Docker lists a network attached via --network <short id> under both the short ID and its name.
 func shortIDDuplicateInspect() *types.ContainerJSON {
 	shortID := lanNetworkID[:12]
-	return &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			Name:       "/traefik",
-			HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(shortID)},
-		},
-		Config: &container.Config{Image: "traefik:v3.7"},
-		NetworkSettings: &types.NetworkSettings{
-			Networks: map[string]*network.EndpointSettings{
-				shortID: {
-					NetworkID:  lanNetworkID,
-					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"},
-				},
-				"lan": {
-					NetworkID:  lanNetworkID,
-					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"},
-				},
-			},
-		},
-	}
-}
-
-func TestNetworkModeNetwork_MatchesShortNetworkID(t *testing.T) {
-	networks := map[string]*network.EndpointSettings{
-		"lan":     {NetworkID: lanNetworkID},
-		"backend": {NetworkID: backendNetworkID},
-	}
-	if got := networkModeNetwork(lanNetworkID[:12], networks); got != "lan" {
-		t.Errorf("short ID: got %q, want lan", got)
-	}
-	if got := networkModeNetwork("", networks); got != "" {
-		t.Errorf("empty mode: got %q, want \"\"", got)
-	}
+	inspect := twoStaticNetworksInspect(shortID)
+	networks := inspect.NetworkSettings.Networks
+	delete(networks, "backend")
+	alias := *networks["lan"]
+	networks[shortID] = &alias
+	return inspect
 }
 
 func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T) {
@@ -212,6 +190,20 @@ func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T
 		}
 		if !primaryIsNetworkMode {
 			t.Fatalf("iteration %d: primary should be the NetworkMode network", i)
+		}
+	}
+}
+
+func TestDropNetworkIDAliases_KeepsANameThatIsAlsoAnIDPrefix(t *testing.T) {
+	shortID := lanNetworkID[:12]
+	for i := 0; i < 50; i++ {
+		networks := map[string]*network.EndpointSettings{
+			"1":     {NetworkID: lanNetworkID},
+			shortID: {NetworkID: lanNetworkID},
+		}
+		aliasOf := dropNetworkIDAliases(networks)
+		if len(networks) != 1 || networks["1"] == nil || aliasOf[shortID] != "1" {
+			t.Fatalf("iteration %d: kept %v, aliasOf %v; want only the name \"1\"", i, networks, aliasOf)
 		}
 	}
 }

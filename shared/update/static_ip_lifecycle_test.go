@@ -88,3 +88,54 @@ func testStaticIPsSurviveUpdate(t *testing.T, legacyNetworking bool) {
 	}
 	env.assertNoLeftovers("static")
 }
+
+// A container started with --network <short network id> lists that network under both the short
+// ID and its name in inspect.
+func TestLifecycle_ShortNetworkIDWithStaticIPSurvivesUpdate(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacyNetworking=%v", legacy), func(t *testing.T) {
+			env := newLifecycleEnv(t)
+			env.legacyNetworking = legacy
+			octet := testSubnetOctet()
+			lan := env.createNetwork("lan", fmt.Sprintf("172.28.%d.0/24", octet))
+			lanIP := fmt.Sprintf("172.28.%d.99", octet)
+			netInfo, err := env.cli.NetworkInspect(env.ctx, lan, network.InspectOptions{})
+			if err != nil {
+				t.Fatalf("inspect network: %v", err)
+			}
+			shortID := netInfo.ID[:12]
+
+			resp, err := env.cli.ContainerCreate(env.ctx,
+				&container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
+				&container.HostConfig{NetworkMode: container.NetworkMode(shortID)},
+				&network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+					shortID: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: lanIP}},
+				}},
+				nil, env.name("shortid"))
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			if err := env.cli.ContainerStart(env.ctx, resp.ID, container.StartOptions{}); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			run := env.update(resp.ID, lifecycleNewImage)
+			if !run.result.Success {
+				t.Fatalf("update failed: %s", run.result.Error)
+			}
+			after := env.inspectByName("shortid")
+			var ip string
+			for _, ep := range after.NetworkSettings.Networks {
+				if ep.NetworkID == netInfo.ID {
+					ip = ep.IPAddress
+				}
+			}
+			if ip != lanIP {
+				t.Errorf("want IP %s on %s, got %q", lanIP, lan, ip)
+			}
+			// Docker cannot restart a container that lists one network under two keys.
+			if err := env.cli.ContainerRestart(env.ctx, after.ID, container.StopOptions{}); err != nil {
+				t.Errorf("updated container cannot restart: %v", err)
+			}
+		})
+	}
+}

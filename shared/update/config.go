@@ -242,6 +242,8 @@ func extractNetworkConfig(
 		}
 	}
 
+	dropNetworkIDAliases(customNetworks)
+
 	if len(customNetworks) == 0 {
 		return nil, nil, false
 	}
@@ -288,18 +290,43 @@ func extractNetworkConfig(
 	return primaryNetConfig, additionalNetworks, primaryIsNetworkMode && primaryNetConfig != nil
 }
 
-// networkModeNetwork returns the custom network that mode names, by network name or ID, or ""
-// when mode names none of them (bridge, default, or a network the container was disconnected from).
+// networkModeNetwork returns the custom network that mode names, by network name or (prefix of)
+// network ID, or "" when mode names none of them (bridge, default, or a network the container was
+// disconnected from).
 func networkModeNetwork(mode string, customNetworks map[string]*network.EndpointSettings) string {
+	if mode == "" {
+		return ""
+	}
 	if _, ok := customNetworks[mode]; ok {
 		return mode
 	}
+	match := ""
 	for name, endpoint := range customNetworks {
-		if endpoint != nil && endpoint.NetworkID == mode {
-			return name
+		if endpoint != nil && strings.HasPrefix(endpoint.NetworkID, mode) {
+			if match != "" {
+				return ""
+			}
+			match = name
 		}
 	}
-	return ""
+	return match
+}
+
+// dropNetworkIDAliases removes entries keyed by a network-ID prefix when the same network is also
+// listed by name. Docker lists a network attached via --network <short id> under both keys;
+// keeping both makes the replacement connect the same network twice.
+func dropNetworkIDAliases(networks map[string]*network.EndpointSettings) {
+	for key, endpoint := range networks {
+		if endpoint == nil || !strings.HasPrefix(endpoint.NetworkID, key) {
+			continue
+		}
+		for other, otherEndpoint := range networks {
+			if other != key && otherEndpoint != nil && otherEndpoint.NetworkID == endpoint.NetworkID {
+				delete(networks, key)
+				break
+			}
+		}
+	}
 }
 
 // buildEndpointConfig creates an EndpointSettings with user-configured values only.

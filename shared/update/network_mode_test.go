@@ -163,3 +163,55 @@ func TestStaticIPMismatch_NothingRequested(t *testing.T) {
 		t.Errorf("expected nil, got %v", err)
 	}
 }
+
+// Docker lists a network attached via --network <short id> under both the short ID and its name.
+func shortIDDuplicateInspect() *types.ContainerJSON {
+	shortID := lanNetworkID[:12]
+	return &types.ContainerJSON{
+		ContainerJSONBase: &types.ContainerJSONBase{
+			Name:       "/traefik",
+			HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(shortID)},
+		},
+		Config: &container.Config{Image: "traefik:v3.7"},
+		NetworkSettings: &types.NetworkSettings{
+			Networks: map[string]*network.EndpointSettings{
+				shortID: {
+					NetworkID:  lanNetworkID,
+					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"},
+				},
+				"lan": {
+					NetworkID:  lanNetworkID,
+					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"},
+				},
+			},
+		},
+	}
+}
+
+func TestNetworkModeNetwork_MatchesShortNetworkID(t *testing.T) {
+	networks := map[string]*network.EndpointSettings{
+		"lan":     {NetworkID: lanNetworkID},
+		"backend": {NetworkID: backendNetworkID},
+	}
+	if got := networkModeNetwork(lanNetworkID[:12], networks); got != "lan" {
+		t.Errorf("short ID: got %q, want lan", got)
+	}
+	if got := networkModeNetwork("", networks); got != "" {
+		t.Errorf("empty mode: got %q, want \"\"", got)
+	}
+}
+
+func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		primary, additional, primaryIsNetworkMode := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect())
+		if primary == nil || len(primary.EndpointsConfig) != 1 || primary.EndpointsConfig["lan"] == nil {
+			t.Fatalf("iteration %d: primary = %+v, want only lan", i, primary)
+		}
+		if len(additional) != 0 {
+			t.Fatalf("iteration %d: additional = %+v, want none", i, additional)
+		}
+		if !primaryIsNetworkMode {
+			t.Fatalf("iteration %d: primary should be the NetworkMode network", i)
+		}
+	}
+}

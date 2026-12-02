@@ -37,7 +37,16 @@ func testSubnetOctet() int {
 // Docker < 1.44 silently ignored the static IP when the primary network was connected after
 // create, because NetworkMode had already attached it with an empty endpoint.
 func TestLifecycle_StaticIPsSurviveUpdate(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacyNetworking=%v", legacy), func(t *testing.T) {
+			testStaticIPsSurviveUpdate(t, legacy)
+		})
+	}
+}
+
+func testStaticIPsSurviveUpdate(t *testing.T, legacyNetworking bool) {
 	env := newLifecycleEnv(t)
+	env.legacyNetworking = legacyNetworking
 	octet := testSubnetOctet()
 	lan := env.createNetwork("lan", fmt.Sprintf("172.28.%d.0/24", octet))
 	backend := env.createNetwork("backend", fmt.Sprintf("172.29.%d.0/24", octet))

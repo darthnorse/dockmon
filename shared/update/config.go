@@ -74,12 +74,7 @@ func ExtractConfig(
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
 	// Extract network configuration
-	primaryNetConfig, additionalNetworks := extractNetworkConfig(log, inspect)
-
-	primaryIsNetworkMode := false
-	if modeNetwork := networkModeNetwork(inspect); modeNetwork != "" && primaryNetConfig != nil {
-		_, primaryIsNetworkMode = primaryNetConfig.EndpointsConfig[modeNetwork]
-	}
+	primaryNetConfig, additionalNetworks, primaryIsNetworkMode := extractNetworkConfig(log, inspect)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
@@ -221,14 +216,15 @@ func ExtractUserEnv(
 	return userEnv
 }
 
-// extractNetworkConfig extracts network configuration from container.
+// extractNetworkConfig extracts network configuration from container. The bool reports whether
+// the returned primary endpoint is the network HostConfig.NetworkMode names.
 func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *types.ContainerJSON,
-) (*network.NetworkingConfig, map[string]*network.EndpointSettings) {
+) (*network.NetworkingConfig, map[string]*network.EndpointSettings, bool) {
 
 	if inspect.NetworkSettings == nil || inspect.NetworkSettings.Networks == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	networks := inspect.NetworkSettings.Networks
@@ -236,7 +232,7 @@ func extractNetworkConfig(
 
 	// Handle special network modes - no network config needed
 	if strings.HasPrefix(networkMode, "container:") || networkMode == "host" || networkMode == "none" {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	// Filter to custom networks only (exclude bridge, host, none)
@@ -248,11 +244,12 @@ func extractNetworkConfig(
 	}
 
 	if len(customNetworks) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 
-	primaryNetwork := networkModeNetwork(inspect)
-	if primaryNetwork == "" {
+	primaryNetwork := networkModeNetwork(networkMode, customNetworks)
+	primaryIsNetworkMode := primaryNetwork != ""
+	if !primaryIsNetworkMode {
 		for name := range customNetworks {
 			primaryNetwork = name
 			break
@@ -289,26 +286,16 @@ func extractNetworkConfig(
 		log.Debugf("Extracted %d additional networks for post-creation connection", len(additionalNetworks))
 	}
 
-	return primaryNetConfig, additionalNetworks
+	return primaryNetConfig, additionalNetworks, primaryIsNetworkMode && primaryNetConfig != nil
 }
 
-// networkModeNetwork returns the name of the attached custom network that HostConfig.NetworkMode
-// names, by network name or ID, or "" when NetworkMode is bridge/default/host/none/container:X or
-// names a network the container is no longer attached to.
-func networkModeNetwork(inspect *types.ContainerJSON) string {
-	if inspect.HostConfig == nil || inspect.NetworkSettings == nil {
-		return ""
-	}
-	mode := string(inspect.HostConfig.NetworkMode)
-	switch {
-	case mode == "", mode == "default", mode == "bridge", mode == "host", mode == "none",
-		strings.HasPrefix(mode, "container:"):
-		return ""
-	}
-	if _, ok := inspect.NetworkSettings.Networks[mode]; ok {
+// networkModeNetwork returns the custom network that mode names, by network name or ID, or ""
+// when mode names none of them (bridge, default, or a network the container was disconnected from).
+func networkModeNetwork(mode string, customNetworks map[string]*network.EndpointSettings) string {
+	if _, ok := customNetworks[mode]; ok {
 		return mode
 	}
-	for name, endpoint := range inspect.NetworkSettings.Networks {
+	for name, endpoint := range customNetworks {
 		if endpoint != nil && endpoint.NetworkID == mode {
 			return name
 		}

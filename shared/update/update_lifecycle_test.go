@@ -30,6 +30,8 @@ type lifecycleEnv struct {
 	ctx    context.Context
 	log    *logrus.Logger
 	prefix string
+	// legacyNetworking forces the API < 1.44 networking path regardless of the daemon.
+	legacyNetworking bool
 }
 
 func newLifecycleEnv(t *testing.T) *lifecycleEnv {
@@ -122,6 +124,9 @@ func (e *lifecycleEnv) updateWithHook(containerID, newImage string, onStage func
 	var stages []string
 
 	options := DetectOptions(e.ctx, e.cli, e.log)
+	if e.legacyNetworking {
+		options.SupportsNetworkingConfig = false
+	}
 	options.OnProgress = func(event ProgressEvent) {
 		mu.Lock()
 		stages = append(stages, event.Stage)

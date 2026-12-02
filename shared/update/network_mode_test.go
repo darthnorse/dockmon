@@ -56,11 +56,10 @@ func TestNetworkModeNetwork(t *testing.T) {
 		{"default", "default", ""},
 		{"empty", "", ""},
 		{"network the container was disconnected from", "gone", ""},
-		{"host", "host", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := networkModeNetwork(twoStaticNetworksInspect(tc.networkMode))
+			got := networkModeNetwork(tc.networkMode, twoStaticNetworksInspect(tc.networkMode).NetworkSettings.Networks)
 			if got != tc.want {
 				t.Errorf("networkModeNetwork(%q) = %q, want %q", tc.networkMode, got, tc.want)
 			}
@@ -71,7 +70,7 @@ func TestNetworkModeNetwork(t *testing.T) {
 func TestExtractNetworkConfig_NetworkModeByIDPicksThatNetwork(t *testing.T) {
 	// Map iteration order is random; repeat so a lucky fallback pick cannot pass.
 	for i := 0; i < 50; i++ {
-		primary, additional := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID))
+		primary, additional, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID))
 		if primary == nil || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want lan", i, primary)
 		}

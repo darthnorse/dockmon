@@ -4,6 +4,7 @@ package update
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -53,7 +54,7 @@ func (e *lifecycleEnv) assertNetworks(inspect container.InspectResponse, custom 
 	for name := range custom {
 		want = append(want, name)
 	}
-	got := sortedKeys(inspect.NetworkSettings.Networks)
+	got := slices.Sorted(maps.Keys(inspect.NetworkSettings.Networks))
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		e.t.Fatalf("networks %v, want %v", got, want)

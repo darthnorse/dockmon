@@ -3,8 +3,8 @@ package update
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -149,15 +149,6 @@ func onBridgeInspect(networkMode string, custom map[string]int) *types.Container
 	}
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 // A create-time endpoint naming any network other than NetworkMode's replaces the default
 // bridge, so on the bridge every custom network is connected after create.
 func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
@@ -184,14 +175,14 @@ func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
 				var gotPrimary string
 				if primary != nil {
 					if len(primary.EndpointsConfig) != 1 {
-						t.Fatalf("iteration %d: want one create endpoint, got %v", i, sortedKeys(primary.EndpointsConfig))
+						t.Fatalf("iteration %d: want one create endpoint, got %v", i, slices.Sorted(maps.Keys(primary.EndpointsConfig)))
 					}
-					gotPrimary = sortedKeys(primary.EndpointsConfig)[0]
+					gotPrimary = slices.Sorted(maps.Keys(primary.EndpointsConfig))[0]
 				}
 				if gotPrimary != tc.wantPrimary || attach != tc.wantAttach {
 					t.Fatalf("iteration %d: primary %q attach %v, want %q attach %v", i, gotPrimary, attach, tc.wantPrimary, tc.wantAttach)
 				}
-				if got := sortedKeys(additional); !slices.Equal(got, tc.wantExtra) {
+				if got := slices.Sorted(maps.Keys(additional)); !slices.Equal(got, tc.wantExtra) {
 					t.Fatalf("iteration %d: additional %v, want %v", i, got, tc.wantExtra)
 				}
 			}

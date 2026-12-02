@@ -3,7 +3,8 @@ package update
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/docker/docker/api/types"
@@ -250,6 +251,11 @@ func extractNetworkConfig(
 		return nil, nil, PrimaryAttachByAPI
 	}
 
+	endpoints := make(map[string]*network.EndpointSettings, len(customNetworks))
+	for name, data := range customNetworks {
+		endpoints[name] = buildEndpointConfig(data)
+	}
+
 	attach := PrimaryAttachByAPI
 	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
 	switch {
@@ -257,7 +263,7 @@ func extractNetworkConfig(
 		attach = PrimaryAttachAtCreate
 	case !isPodman && onDefaultBridge(networkMode, networks["bridge"]):
 		attach = PrimaryAttachAfterCreate
-		primaryNetwork = firstWithStaticConfig(customNetworks)
+		primaryNetwork = firstWithStaticConfig(endpoints)
 	default:
 		for name := range customNetworks {
 			primaryNetwork = name
@@ -268,9 +274,7 @@ func extractNetworkConfig(
 	var primaryNetConfig *network.NetworkingConfig
 	additionalNetworks := make(map[string]*network.EndpointSettings)
 
-	for networkName, networkData := range customNetworks {
-		endpointConfig := buildEndpointConfig(networkData)
-
+	for networkName, endpointConfig := range endpoints {
 		if networkName != primaryNetwork {
 			additionalNetworks[networkName] = endpointConfig
 			continue
@@ -308,14 +312,9 @@ func onDefaultBridge(mode string, bridge *network.EndpointSettings) bool {
 
 // firstWithStaticConfig returns the first network by name whose endpoint carries user config, so
 // the choice of the one network whose connect failure is fatal does not depend on map order.
-func firstWithStaticConfig(networks map[string]*network.EndpointSettings) string {
-	names := make([]string, 0, len(networks))
-	for name := range networks {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if hasStaticConfig(buildEndpointConfig(networks[name])) {
+func firstWithStaticConfig(endpoints map[string]*network.EndpointSettings) string {
+	for _, name := range slices.Sorted(maps.Keys(endpoints)) {
+		if hasStaticConfig(endpoints[name]) {
 			return name
 		}
 	}

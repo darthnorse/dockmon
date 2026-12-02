@@ -3,7 +3,6 @@
 package update
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,6 +28,15 @@ func (e *lifecycleEnv) createOnDefaultBridge(suffix string, custom map[string]cu
 	if err != nil {
 		e.t.Fatalf("create %s: %v", suffix, err)
 	}
+	e.connectCustom(resp.ID, custom)
+	if err := e.cli.ContainerStart(e.ctx, resp.ID, container.StartOptions{}); err != nil {
+		e.t.Fatalf("start %s: %v", suffix, err)
+	}
+	return resp.ID
+}
+
+func (e *lifecycleEnv) connectCustom(id string, custom map[string]customEndpoint) {
+	e.t.Helper()
 	for name, ep := range custom {
 		settings := &network.EndpointSettings{}
 		if ep.ip != "" {
@@ -37,14 +45,10 @@ func (e *lifecycleEnv) createOnDefaultBridge(suffix string, custom map[string]cu
 		if ep.alias != "" {
 			settings.Aliases = []string{ep.alias}
 		}
-		if err := e.cli.NetworkConnect(e.ctx, name, resp.ID, settings); err != nil {
+		if err := e.cli.NetworkConnect(e.ctx, name, id, settings); err != nil {
 			e.t.Fatalf("connect %s: %v", name, err)
 		}
 	}
-	if err := e.cli.ContainerStart(e.ctx, resp.ID, container.StartOptions{}); err != nil {
-		e.t.Fatalf("start %s: %v", suffix, err)
-	}
-	return resp.ID
 }
 
 // assertNetworks checks the container is attached to exactly base plus custom, with each
@@ -119,9 +123,7 @@ func TestLifecycle_DefaultBridgeKeptWithCustomNetworks(t *testing.T) {
 				}
 				after := env.inspectByName("app")
 				env.assertNetworks(after, []string{"bridge"}, custom)
-				if err := env.cli.ContainerRestart(env.ctx, after.ID, container.StopOptions{}); err != nil {
-					t.Errorf("updated container cannot restart: %v", err)
-				}
+				env.restartAndAssertNetworks(after.ID, []string{"bridge"}, custom)
 				env.assertNoLeftovers("app")
 			})
 		}
@@ -180,20 +182,39 @@ func (e *lifecycleEnv) restartAndAssertNetworks(id string, base []string, custom
 // The network NetworkMode names comes back on the replacement unless a configured fallback is
 // sent at create (API >= 1.44); that re-attachment is unchanged here.
 func TestLifecycle_FallbackPlainNetworksKept(t *testing.T) {
-	createTimeEndpoints := DetectOptions(context.Background(), getDockerClient(t), quietLogger()).SupportsNetworkingConfig
+	shapes := []struct {
+		name string
+		// bridgeDisconnected starts the container on the default bridge and disconnects it;
+		// otherwise NetworkMode names a custom network that is disconnected.
+		bridgeDisconnected bool
+		extra              func(lan, other string, octet int) map[string]customEndpoint
+	}{
+		{"bridge disconnected, plain", true, nil},
+		{"mode network disconnected, plain", false, nil},
+		{"mode network disconnected, two plain", false, func(_, other string, _ int) map[string]customEndpoint {
+			return map[string]customEndpoint{other: {}}
+		}},
+		{"mode network disconnected, static and plain", false, func(lan, _ string, o int) map[string]customEndpoint {
+			return map[string]customEndpoint{lan: {ip: fmt.Sprintf("172.28.%d.99", o)}}
+		}},
+	}
 	for _, legacy := range []bool{false, true} {
-		for _, shape := range []string{"bridge disconnected, plain", "mode network disconnected, plain", "mode network disconnected, two plain", "mode network disconnected, static and plain"} {
-			t.Run(fmt.Sprintf("%s/legacyNetworking=%v", shape, legacy), func(t *testing.T) {
+		for _, shape := range shapes {
+			t.Run(fmt.Sprintf("%s/legacyNetworking=%v", shape.name, legacy), func(t *testing.T) {
 				env := newLifecycleEnv(t)
 				env.legacyNetworking = legacy
 				octet := testSubnetOctet()
 				lan := env.createNetwork("lan", fmt.Sprintf("172.28.%d.0/24", octet))
+				other := env.createNetwork("other", fmt.Sprintf("172.29.%d.0/24", octet))
 				plain := env.createNetwork("plain", fmt.Sprintf("172.30.%d.0/24", octet))
+				custom := map[string]customEndpoint{plain: {}}
+				if shape.extra != nil {
+					maps.Copy(custom, shape.extra(lan, other, octet))
+				}
 
 				var id string
 				var base []string
-				custom := map[string]customEndpoint{plain: {}}
-				if shape == "bridge disconnected, plain" {
+				if shape.bridgeDisconnected {
 					id = env.createOnDefaultBridge("app", custom)
 					if err := env.cli.NetworkDisconnect(env.ctx, "bridge", id, true); err != nil {
 						t.Fatalf("disconnect bridge: %v", err)
@@ -201,27 +222,14 @@ func TestLifecycle_FallbackPlainNetworksKept(t *testing.T) {
 					base = []string{"bridge"}
 				} else {
 					gone := env.createNetwork("gone", fmt.Sprintf("172.31.%d.0/24", octet))
-					switch shape {
-					case "mode network disconnected, two plain":
-						custom[env.createNetwork("other", fmt.Sprintf("172.29.%d.0/24", octet))] = customEndpoint{}
-					case "mode network disconnected, static and plain":
-						custom[lan] = customEndpoint{ip: fmt.Sprintf("172.28.%d.99", octet)}
-					}
 					id = env.create(containerSpec{suffix: "app", networkMode: gone})
-					for name, ep := range custom {
-						settings := &network.EndpointSettings{}
-						if ep.ip != "" {
-							settings.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ep.ip}
-						}
-						if err := env.cli.NetworkConnect(env.ctx, name, id, settings); err != nil {
-							t.Fatalf("connect %s: %v", name, err)
-						}
-					}
+					env.connectCustom(id, custom)
 					if err := env.cli.NetworkDisconnect(env.ctx, gone, id, true); err != nil {
 						t.Fatalf("disconnect %s: %v", gone, err)
 					}
 					base = []string{gone}
-					if _, static := custom[lan]; static && createTimeEndpoints && !legacy {
+					createTimeEndpoints := !legacy && DetectOptions(env.ctx, env.cli, env.log).SupportsNetworkingConfig
+					if _, static := custom[lan]; static && createTimeEndpoints {
 						base = nil
 					}
 				}

@@ -256,16 +256,14 @@ func extractNetworkConfig(
 
 	attach := PrimaryAttachByAPI
 	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
-	switch {
-	case primaryNetwork != "":
+	if primaryNetwork != "" {
 		attach = PrimaryAttachAtCreate
-	case !isPodman && onDefaultBridge(networkMode, networks["bridge"]):
-		attach = PrimaryAttachAfterCreate
+	} else {
+		// A plain fallback is never sent at create: on undetected Podman it could replace the
+		// default network, and a mismatched endpoint can fail create for a container with a MAC.
 		primaryNetwork = firstWithStaticConfig(endpoints)
-	default:
-		for name := range customNetworks {
-			primaryNetwork = name
-			break
+		if !isPodman && onDefaultBridge(networkMode, networks["bridge"]) {
+			attach = PrimaryAttachAfterCreate
 		}
 	}
 

@@ -170,42 +170,65 @@ func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			for i := 0; i < 50; i++ {
-				primary, additional, attach := extractNetworkConfig(quietLogger(), onBridgeInspect(tc.networkMode, tc.custom), false)
-				var gotPrimary string
-				if primary != nil {
-					if len(primary.EndpointsConfig) != 1 {
-						t.Fatalf("iteration %d: want one create endpoint, got %v", i, slices.Sorted(maps.Keys(primary.EndpointsConfig)))
-					}
-					gotPrimary = slices.Sorted(maps.Keys(primary.EndpointsConfig))[0]
-				}
-				if gotPrimary != tc.wantPrimary || attach != tc.wantAttach {
-					t.Fatalf("iteration %d: primary %q attach %v, want %q attach %v", i, gotPrimary, attach, tc.wantPrimary, tc.wantAttach)
-				}
-				if got := slices.Sorted(maps.Keys(additional)); !slices.Equal(got, tc.wantExtra) {
-					t.Fatalf("iteration %d: additional %v, want %v", i, got, tc.wantExtra)
-				}
-			}
+			assertNetworkSplit(t, func() *types.ContainerJSON { return onBridgeInspect(tc.networkMode, tc.custom) }, false, tc.wantPrimary, tc.wantAttach, tc.wantExtra)
 		})
 	}
 }
 
-// Outside the attached-default-bridge shape the fallback keeps its earlier behaviour.
-func TestExtractNetworkConfig_FallbackOffDefaultBridgeUnchanged(t *testing.T) {
-	podman := onBridgeInspect("bridge", map[string]int{"lan": 1})
-	if _, _, attach := extractNetworkConfig(quietLogger(), podman, true); attach != PrimaryAttachByAPI {
-		t.Errorf("podman: attach %v, want ByAPI", attach)
+// assertNetworkSplit rebuilds the inspect each iteration so map order varies.
+func assertNetworkSplit(t *testing.T, inspect func() *types.ContainerJSON, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		primary, additional, attach := extractNetworkConfig(quietLogger(), inspect(), isPodman)
+		var gotPrimary string
+		if primary != nil {
+			if len(primary.EndpointsConfig) != 1 {
+				t.Fatalf("iteration %d: want one create endpoint, got %v", i, slices.Sorted(maps.Keys(primary.EndpointsConfig)))
+			}
+			gotPrimary = slices.Sorted(maps.Keys(primary.EndpointsConfig))[0]
+		}
+		if gotPrimary != wantPrimary || attach != wantAttach {
+			t.Fatalf("iteration %d: primary %q attach %v, want %q attach %v", i, gotPrimary, attach, wantPrimary, wantAttach)
+		}
+		if got := slices.Sorted(maps.Keys(additional)); !slices.Equal(got, wantExtra) {
+			t.Fatalf("iteration %d: additional %v, want %v", i, got, wantExtra)
+		}
 	}
+}
 
-	disconnected := onBridgeInspect("bridge", map[string]int{"lan": 1})
-	delete(disconnected.NetworkSettings.Networks, "bridge")
-	if _, _, attach := extractNetworkConfig(quietLogger(), disconnected, false); attach != PrimaryAttachByAPI {
-		t.Errorf("bridge disconnected: attach %v, want ByAPI", attach)
+// Outside the attached-default-bridge shape nothing attaches a plain fallback network at create,
+// so it must be connected afterwards; a configured one is still the create-time primary.
+func TestExtractNetworkConfig_Fallback(t *testing.T) {
+	cases := []struct {
+		name            string
+		networkMode     string
+		bridgeOnInspect bool
+		podman          bool
+		custom          map[string]int
+		wantPrimary     string
+		wantExtra       []string
+	}{
+		{"mode network disconnected, plain", "gone", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
+		{"bridge disconnected, plain", "bridge", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
+		{"two plain", "gone", false, false, map[string]int{"a": 0, "b": 0}, "", []string{"a", "b"}},
+		{"static preferred over plain", "gone", false, false, map[string]int{"a-plain": 0, "lan": 1}, "lan", []string{"a-plain"}},
+		{"two static: first by name", "gone", false, false, map[string]int{"lan": 1, "be": 2}, "be", []string{"lan"}},
+		{"bridge disconnected, static", "bridge", false, false, map[string]int{"lan": 1}, "lan", nil},
+		{"podman default and plain", "bridge", false, true, map[string]int{"podman": 0, "lan": 0}, "", []string{"lan", "podman"}},
+		{"podman default and static", "bridge", false, true, map[string]int{"podman": 0, "lan": 1}, "lan", []string{"podman"}},
+		{"podman with a bridge entry", "bridge", true, true, map[string]int{"lan": 1}, "lan", nil},
 	}
-
-	gone := onBridgeInspect("gone", map[string]int{"lan": 1})
-	if _, _, attach := extractNetworkConfig(quietLogger(), gone, false); attach != PrimaryAttachByAPI {
-		t.Errorf("NetworkMode network disconnected: attach %v, want ByAPI", attach)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inspect := func() *types.ContainerJSON {
+				i := onBridgeInspect(tc.networkMode, tc.custom)
+				if !tc.bridgeOnInspect {
+					delete(i.NetworkSettings.Networks, "bridge")
+				}
+				return i
+			}
+			assertNetworkSplit(t, inspect, tc.podman, tc.wantPrimary, PrimaryAttachByAPI, tc.wantExtra)
+		})
 	}
 }
 

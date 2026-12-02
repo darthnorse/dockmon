@@ -118,7 +118,8 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	// Step 7: Create new container with original name
 	u.sendProgress(StageCreating, "Creating new container")
 
-	primaryAtCreate := u.options.SupportsNetworkingConfig || extractedConfig.PrimaryIsNetworkMode
+	primaryAtCreate := extractedConfig.PrimaryAttach == PrimaryAttachAtCreate ||
+		(extractedConfig.PrimaryAttach == PrimaryAttachByAPI && u.options.SupportsNetworkingConfig)
 	var createNetworkConfig *network.NetworkingConfig
 	if primaryAtCreate {
 		createNetworkConfig = extractedConfig.NetworkingConfig

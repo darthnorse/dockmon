@@ -3,7 +3,6 @@ package update
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/docker/docker/api/types"
@@ -330,16 +329,18 @@ func dropNetworkIDAliases(networks map[string]*network.EndpointSettings) map[str
 		}
 		// Keep the key that is not an ID prefix; if every key is one (a network named like a prefix
 		// of its own ID), the shortest is the name.
-		sort.Slice(keys, func(i, j int) bool {
-			iAlias, jAlias := strings.HasPrefix(id, keys[i]), strings.HasPrefix(id, keys[j])
-			if iAlias != jAlias {
-				return !iAlias
+		keep := keys[0]
+		for _, key := range keys[1:] {
+			keyIsAlias, keepIsAlias := strings.HasPrefix(id, key), strings.HasPrefix(id, keep)
+			if (keepIsAlias && !keyIsAlias) || (keyIsAlias == keepIsAlias && len(key) < len(keep)) {
+				keep = key
 			}
-			return len(keys[i]) < len(keys[j])
-		})
-		for _, alias := range keys[1:] {
-			delete(networks, alias)
-			aliasOf[alias] = keys[0]
+		}
+		for _, key := range keys {
+			if key != keep {
+				delete(networks, key)
+				aliasOf[key] = keep
+			}
 		}
 	}
 	return aliasOf

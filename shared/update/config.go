@@ -73,7 +73,6 @@ func ExtractConfig(
 	// overrides that shadow the new image's ENV directives.
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
-	// Extract network configuration
 	primaryNetConfig, additionalNetworks, primaryIsNetworkMode := extractNetworkConfig(log, inspect)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")

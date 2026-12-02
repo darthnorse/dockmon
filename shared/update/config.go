@@ -217,8 +217,6 @@ func ExtractUserEnv(
 	return userEnv
 }
 
-// extractNetworkConfig extracts network configuration from container and says when the
-// returned primary endpoint may be attached.
 func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *types.ContainerJSON,

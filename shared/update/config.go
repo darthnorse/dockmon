@@ -76,14 +76,20 @@ func ExtractConfig(
 	// Extract network configuration
 	primaryNetConfig, additionalNetworks := extractNetworkConfig(log, inspect)
 
+	primaryIsNetworkMode := false
+	if modeNetwork := networkModeNetwork(inspect); modeNetwork != "" && primaryNetConfig != nil {
+		_, primaryIsNetworkMode = primaryNetConfig.EndpointsConfig[modeNetwork]
+	}
+
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
 	return &ExtractedConfig{
-		Config:           &newConfig,
-		HostConfig:       &newHostConfig,
-		NetworkingConfig: primaryNetConfig,
-		AdditionalNets:   additionalNetworks,
-		ContainerName:    containerName,
+		Config:               &newConfig,
+		HostConfig:           &newHostConfig,
+		NetworkingConfig:     primaryNetConfig,
+		PrimaryIsNetworkMode: primaryIsNetworkMode,
+		AdditionalNets:       additionalNetworks,
+		ContainerName:        containerName,
 	}, nil
 }
 
@@ -245,13 +251,8 @@ func extractNetworkConfig(
 		return nil, nil
 	}
 
-	// Determine primary network
-	primaryNetwork := networkMode
-	if primaryNetwork == "" || primaryNetwork == "default" {
-		primaryNetwork = "bridge"
-	}
-	// If NetworkMode doesn't match a network name, use first custom network
-	if _, exists := customNetworks[primaryNetwork]; !exists && len(customNetworks) > 0 {
+	primaryNetwork := networkModeNetwork(inspect)
+	if primaryNetwork == "" {
 		for name := range customNetworks {
 			primaryNetwork = name
 			break
@@ -289,6 +290,30 @@ func extractNetworkConfig(
 	}
 
 	return primaryNetConfig, additionalNetworks
+}
+
+// networkModeNetwork returns the name of the attached custom network that HostConfig.NetworkMode
+// names, by network name or ID, or "" when NetworkMode is bridge/default/host/none/container:X or
+// names a network the container is no longer attached to.
+func networkModeNetwork(inspect *types.ContainerJSON) string {
+	if inspect.HostConfig == nil || inspect.NetworkSettings == nil {
+		return ""
+	}
+	mode := string(inspect.HostConfig.NetworkMode)
+	switch {
+	case mode == "", mode == "default", mode == "bridge", mode == "host", mode == "none",
+		strings.HasPrefix(mode, "container:"):
+		return ""
+	}
+	if _, ok := inspect.NetworkSettings.Networks[mode]; ok {
+		return mode
+	}
+	for name, endpoint := range inspect.NetworkSettings.Networks {
+		if endpoint != nil && endpoint.NetworkID == mode {
+			return name
+		}
+	}
+	return ""
 }
 
 // buildEndpointConfig creates an EndpointSettings with user-configured values only.

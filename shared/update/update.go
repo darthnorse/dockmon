@@ -118,17 +118,10 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	// Step 7: Create new container with original name
 	u.sendProgress(StageCreating, "Creating new container")
 
+	primaryAtCreate := u.options.SupportsNetworkingConfig || extractedConfig.PrimaryIsNetworkMode
 	var createNetworkConfig *network.NetworkingConfig
-	if u.options.SupportsNetworkingConfig {
-		// API >= 1.44: Can set static IP at creation
+	if primaryAtCreate {
 		createNetworkConfig = extractedConfig.NetworkingConfig
-		u.log.Debug("Using networking_config at creation (API >= 1.44)")
-	} else {
-		// API < 1.44: Must connect primary network manually post-creation
-		createNetworkConfig = nil
-		if extractedConfig.NetworkingConfig != nil {
-			u.log.Debug("Will manually connect primary network post-creation (API < 1.44)")
-		}
 	}
 
 	newContainerResp, err := u.cli.ContainerCreate(
@@ -146,30 +139,34 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	u.log.Infof("Created new container %s", truncateID(newContainerID))
 
-	// Step 7b: Connect networks post-creation
-	// For API < 1.44: Connect primary network with static IP/aliases
-	// For all APIs: Connect additional networks (multi-network support)
-	if !u.options.SupportsNetworkingConfig && extractedConfig.NetworkingConfig != nil {
-		// Legacy API: manually connect primary network
+	staticIPs := map[string]*network.EndpointIPAMConfig{}
+	if extractedConfig.NetworkingConfig != nil {
 		for networkName, endpointConfig := range extractedConfig.NetworkingConfig.EndpointsConfig {
-			u.log.Debugf("Connecting primary network (legacy API): %s", networkName)
-			if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
-				// Primary network failure is critical - rollback
-				u.log.WithError(err).Errorf("Failed to connect primary network %s", networkName)
-				u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
-				return u.rollback(ctx, containerID, fmt.Errorf("failed to connect primary network: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
+			if !primaryAtCreate {
+				u.log.Debugf("Connecting primary network post-creation: %s", networkName)
+				if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
+					u.log.WithError(err).Errorf("Failed to connect primary network %s", networkName)
+					u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+					return u.rollback(ctx, containerID, fmt.Errorf("failed to connect primary network: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
+				}
 			}
+			addStaticIP(staticIPs, networkName, endpointConfig)
 		}
 	}
 
-	// Connect additional networks (always needed for multi-network containers)
-	if len(extractedConfig.AdditionalNets) > 0 {
-		for networkName, endpointConfig := range extractedConfig.AdditionalNets {
-			u.log.Debugf("Connecting to additional network: %s", networkName)
-			if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
-				u.log.WithError(err).Warnf("Failed to connect to network %s (continuing)", networkName)
-			}
+	for networkName, endpointConfig := range extractedConfig.AdditionalNets {
+		u.log.Debugf("Connecting to additional network: %s", networkName)
+		if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
+			u.log.WithError(err).Warnf("Failed to connect to network %s (continuing)", networkName)
+			continue
 		}
+		addStaticIP(staticIPs, networkName, endpointConfig)
+	}
+
+	if err := u.verifyStaticIPs(ctx, newContainerID, staticIPs); err != nil {
+		u.log.WithError(err).Error("New container lost its static network config, rolling back")
+		u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+		return u.rollback(ctx, containerID, err, backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 	}
 
 	// Step 8: Start new container

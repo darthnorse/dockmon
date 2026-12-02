@@ -85,8 +85,12 @@ type ExtractedConfig struct {
 	Config           *container.Config
 	HostConfig       *container.HostConfig
 	NetworkingConfig *network.NetworkingConfig
-	AdditionalNets   map[string]*network.EndpointSettings
-	ContainerName    string
+	// PrimaryIsNetworkMode is set when NetworkingConfig's endpoint is the network NetworkMode
+	// names. Docker attaches that network at create, so its endpoint must be sent with the
+	// create request on every API version: a later NetworkConnect to it is a silent no-op.
+	PrimaryIsNetworkMode bool
+	AdditionalNets       map[string]*network.EndpointSettings
+	ContainerName        string
 }
 
 // DependentContainer holds info about a container that depends on another
@@ -113,6 +117,6 @@ type UpdaterOptions struct {
 	OnPullProgress PullProgressCallback
 	// IsPodman indicates if the Docker daemon is actually Podman
 	IsPodman bool
-	// SupportsNetworkingConfig indicates if API >= 1.44 (can set network at creation)
+	// SupportsNetworkingConfig indicates API >= 1.44, which accepts several endpoints at creation
 	SupportsNetworkingConfig bool
 }

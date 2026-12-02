@@ -73,17 +73,17 @@ func ExtractConfig(
 	// overrides that shadow the new image's ENV directives.
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
-	// Extract network configuration
-	primaryNetConfig, additionalNetworks := extractNetworkConfig(log, inspect)
+	primaryNetConfig, additionalNetworks, primaryIsNetworkMode := extractNetworkConfig(log, inspect)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
 	return &ExtractedConfig{
-		Config:           &newConfig,
-		HostConfig:       &newHostConfig,
-		NetworkingConfig: primaryNetConfig,
-		AdditionalNets:   additionalNetworks,
-		ContainerName:    containerName,
+		Config:               &newConfig,
+		HostConfig:           &newHostConfig,
+		NetworkingConfig:     primaryNetConfig,
+		PrimaryIsNetworkMode: primaryIsNetworkMode,
+		AdditionalNets:       additionalNetworks,
+		ContainerName:        containerName,
 	}, nil
 }
 
@@ -215,14 +215,15 @@ func ExtractUserEnv(
 	return userEnv
 }
 
-// extractNetworkConfig extracts network configuration from container.
+// extractNetworkConfig extracts network configuration from container. The bool reports whether
+// the returned primary endpoint is the network HostConfig.NetworkMode names.
 func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *types.ContainerJSON,
-) (*network.NetworkingConfig, map[string]*network.EndpointSettings) {
+) (*network.NetworkingConfig, map[string]*network.EndpointSettings, bool) {
 
 	if inspect.NetworkSettings == nil || inspect.NetworkSettings.Networks == nil {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	networks := inspect.NetworkSettings.Networks
@@ -230,7 +231,7 @@ func extractNetworkConfig(
 
 	// Handle special network modes - no network config needed
 	if strings.HasPrefix(networkMode, "container:") || networkMode == "host" || networkMode == "none" {
-		return nil, nil
+		return nil, nil, false
 	}
 
 	// Filter to custom networks only (exclude bridge, host, none)
@@ -241,17 +242,15 @@ func extractNetworkConfig(
 		}
 	}
 
+	aliasOf := dropNetworkIDAliases(customNetworks)
+
 	if len(customNetworks) == 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 
-	// Determine primary network
-	primaryNetwork := networkMode
-	if primaryNetwork == "" || primaryNetwork == "default" {
-		primaryNetwork = "bridge"
-	}
-	// If NetworkMode doesn't match a network name, use first custom network
-	if _, exists := customNetworks[primaryNetwork]; !exists && len(customNetworks) > 0 {
+	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
+	primaryIsNetworkMode := primaryNetwork != ""
+	if !primaryIsNetworkMode {
 		for name := range customNetworks {
 			primaryNetwork = name
 			break
@@ -288,7 +287,63 @@ func extractNetworkConfig(
 		log.Debugf("Extracted %d additional networks for post-creation connection", len(additionalNetworks))
 	}
 
-	return primaryNetConfig, additionalNetworks
+	return primaryNetConfig, additionalNetworks, primaryIsNetworkMode && primaryNetConfig != nil
+}
+
+// networkModeNetwork returns the custom network that mode names, by network name, full network ID
+// or a short-ID alias dropNetworkIDAliases removed, or "" when mode names none of them (bridge,
+// default, or a network the container was disconnected from). No bare ID-prefix matching: a
+// disconnected network with a hex name would match an unrelated attached network.
+func networkModeNetwork(mode string, customNetworks map[string]*network.EndpointSettings, aliasOf map[string]string) string {
+	if mode == "" {
+		return ""
+	}
+	if name, ok := aliasOf[mode]; ok {
+		return name
+	}
+	if _, ok := customNetworks[mode]; ok {
+		return mode
+	}
+	for name, endpoint := range customNetworks {
+		if endpoint != nil && endpoint.NetworkID == mode {
+			return name
+		}
+	}
+	return ""
+}
+
+// dropNetworkIDAliases collapses entries that list the same network twice and returns each removed
+// key mapped to the key kept. Docker lists a network attached via --network <short id> under both
+// the short ID and its name; keeping both makes the replacement connect the same network twice.
+func dropNetworkIDAliases(networks map[string]*network.EndpointSettings) map[string]string {
+	keysByID := make(map[string][]string)
+	for key, endpoint := range networks {
+		if endpoint != nil && endpoint.NetworkID != "" {
+			keysByID[endpoint.NetworkID] = append(keysByID[endpoint.NetworkID], key)
+		}
+	}
+	aliasOf := make(map[string]string)
+	for id, keys := range keysByID {
+		if len(keys) < 2 {
+			continue
+		}
+		// Keep the key that is not an ID prefix; if every key is one (a network named like a prefix
+		// of its own ID), the shortest is the name.
+		keep := keys[0]
+		for _, key := range keys[1:] {
+			keyIsAlias, keepIsAlias := strings.HasPrefix(id, key), strings.HasPrefix(id, keep)
+			if (keepIsAlias && !keyIsAlias) || (keyIsAlias == keepIsAlias && len(key) < len(keep)) {
+				keep = key
+			}
+		}
+		for _, key := range keys {
+			if key != keep {
+				delete(networks, key)
+				aliasOf[key] = keep
+			}
+		}
+	}
+	return aliasOf
 }
 
 // buildEndpointConfig creates an EndpointSettings with user-configured values only.

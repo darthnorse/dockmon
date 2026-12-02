@@ -3880,6 +3880,7 @@ async def update_http_health_check(
 
         # Track if check_from changed (for removing from agent if switched to backend)
         old_check_from = check.check_from if check else None
+        old_enabled = check.enabled if check else None
 
         # Get user_id for audit tracking (v2.3.0+)
         user_id, _ = get_auditable_user_info(current_user)
@@ -3936,6 +3937,9 @@ async def update_http_health_check(
                 details={'url': config.url, 'method': config.method, 'enabled': config.enabled, 'check_from': config.check_from},
                 **get_client_info(request))
 
+    if old_check_from != config.check_from or old_enabled != config.enabled:
+        _forget_health_restart_state(composite_key)
+
     # Push config to agent if needed (after commit, outside session)
     if config.check_from == 'agent':
         # Push updated config to agent
@@ -3982,11 +3986,20 @@ async def delete_http_health_check(
                     details={'url': check_url},
                     **get_client_info(request))
 
+    _forget_health_restart_state(composite_key)
+
     # Remove from agent if it was agent-based
     if was_agent_based:
         await remove_health_check_config_from_agent(host_id, container_id)
 
     return {"success": True}
+
+
+def _forget_health_restart_state(composite_key: str) -> None:
+    """A recreated, re-enabled or relocated check starts with a fresh restart budget."""
+    checker = getattr(monitor, 'http_health_checker', None)
+    if checker:
+        checker.forget_restart_state(composite_key)
 
 
 @app.post("/api/containers/{host_id}/{container_id}/http-health-check/test", tags=["container-health"], dependencies=[Depends(require_capability("healthchecks.test")), Depends(require_host_access)])

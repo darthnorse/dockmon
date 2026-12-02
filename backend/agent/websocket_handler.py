@@ -20,7 +20,7 @@ import logging
 import math
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Set
 
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -36,6 +36,7 @@ from database import (
     DatabaseManager,
 )
 from event_bus import Event, EventType, get_event_bus
+from health_check.http_checker import restart_policy
 from event_logger import EventCategory, EventType as LogEventType, EventSeverity, EventContext
 from updates.pending_updates import get_pending_updates_registry
 from utils.keys import make_composite_key
@@ -75,6 +76,8 @@ class AgentWebSocketHandler:
         self.agent_hostname: Optional[str] = None  # For event logging
         self.host_id: Optional[str] = None  # For mapping agent to host
         self.authenticated = False
+        # Strong refs: the event loop only keeps weak references to tasks.
+        self._restart_tasks: Set[asyncio.Task] = set()
 
     def _truncate_container_id(self, container_id: Optional[str]) -> str:
         """
@@ -875,8 +878,8 @@ class AgentWebSocketHandler:
             # Create composite key
             composite_key = make_composite_key(self.host_id, container_id)
 
-            # Track if we need to trigger auto-restart (do it outside session)
-            should_restart = False
+            restart_event = None
+            recovered = False
 
             with self.db_manager.get_session() as session:
                 health_check = session.query(ContainerHttpHealthCheck).filter(
@@ -885,6 +888,11 @@ class AgentWebSocketHandler:
 
                 if not health_check:
                     logger.warning(f"No health check config found for {composite_key}")
+                    return
+
+                # A probe already in flight can report after the check was disabled or moved to the backend.
+                if not health_check.enabled or health_check.check_from != 'agent':
+                    logger.debug(f"Ignoring agent health result for {composite_key}: check disabled or not agent-run")
                     return
 
                 # Update state
@@ -901,6 +909,7 @@ class AgentWebSocketHandler:
                     if health_check.consecutive_successes >= health_check.success_threshold:
                         if health_check.current_status != 'healthy':
                             health_check.current_status = 'healthy'
+                            recovered = True
                             logger.info(f"Container {container_id} health check recovered (agent)")
                 else:
                     health_check.last_failure_at = check_time
@@ -914,47 +923,32 @@ class AgentWebSocketHandler:
                             health_check.current_status = 'unhealthy'
                             logger.warning(f"Container {container_id} health check failed (agent): {error_message}")
 
-                            # Mark for auto-restart (triggered outside session)
-                            if health_check.auto_restart_on_failure:
-                                should_restart = True
+                    # Every failing result while unhealthy retries, as backend checks do; the
+                    # shared policy applies the episode budget, cooldown and blackout gate.
+                    if health_check.current_status == 'unhealthy' and health_check.auto_restart_on_failure:
+                        restart_event = restart_policy(health_check)
 
                 session.commit()
 
-            # Trigger auto-restart outside session to avoid holding DB connection during slow operation
-            if should_restart:
-                await self._trigger_auto_restart(container_id, error_message)
+            checker = getattr(self.monitor, 'http_health_checker', None)
+            if recovered and checker:
+                checker.reset_episode_attempts(composite_key)
+            if restart_event:
+                if checker:
+                    self._schedule_auto_restart(checker, composite_key, restart_event)
+                else:
+                    logger.warning(f"Cannot auto-restart {composite_key}: health checker not available")
 
             logger.debug(f"Health check result processed for {container_id}: healthy={healthy}")
 
         except Exception as e:
             logger.error(f"Error handling health check result from agent {self.agent_id}: {e}", exc_info=True)
 
-    async def _trigger_auto_restart(self, container_id: str, error_message: str):
-        """
-        Trigger auto-restart for a container via the agent.
-
-        Args:
-            container_id: Short container ID
-            error_message: Reason for restart
-        """
-        try:
-            if not self.monitor:
-                logger.warning("Cannot trigger auto-restart: monitor not available")
-                return
-
-            # Import here to avoid circular dependency
-            from docker_monitor.operations import DockerOperations
-
-            ops = DockerOperations(self.monitor)
-            success = await ops.restart_container(self.host_id, container_id)
-
-            if success:
-                logger.info(f"Auto-restart triggered for {container_id} due to health check failure")
-            else:
-                logger.error(f"Failed to auto-restart {container_id}")
-
-        except Exception as e:
-            logger.error(f"Error triggering auto-restart for {container_id}: {e}", exc_info=True)
+    def _schedule_auto_restart(self, checker, composite_key: str, event_data: dict):
+        """Run the restart off the receive loop: it waits on agent command responses that only this loop reads."""
+        task = asyncio.create_task(checker.trigger_auto_restart(self.host_id, composite_key, event_data))
+        self._restart_tasks.add(task)
+        task.add_done_callback(self._restart_tasks.discard)
 
     async def _handle_update_progress(self, payload: dict):
         """

@@ -85,13 +85,25 @@ type ExtractedConfig struct {
 	Config           *container.Config
 	HostConfig       *container.HostConfig
 	NetworkingConfig *network.NetworkingConfig
-	// PrimaryIsNetworkMode is set when NetworkingConfig's endpoint is the network NetworkMode
-	// names. Docker attaches that network at create, so its endpoint must be sent with the
-	// create request on every API version: a later NetworkConnect to it is a silent no-op.
-	PrimaryIsNetworkMode bool
-	AdditionalNets       map[string]*network.EndpointSettings
-	ContainerName        string
+	PrimaryAttach    PrimaryAttach
+	AdditionalNets   map[string]*network.EndpointSettings
+	ContainerName    string
 }
+
+// PrimaryAttach says when NetworkingConfig's single endpoint may be attached to the new container.
+type PrimaryAttach int
+
+const (
+	// PrimaryAttachByAPI sends the endpoint at create on API >= 1.44 and connects it after
+	// create on older APIs.
+	PrimaryAttachByAPI PrimaryAttach = iota
+	// PrimaryAttachAtCreate is for the network NetworkMode names. Docker attaches it at create, so
+	// its endpoint must go with the create request on every API: a later connect is a silent no-op.
+	PrimaryAttachAtCreate
+	// PrimaryAttachAfterCreate is for a container on the default bridge: a create-time endpoint
+	// for a custom network would replace the bridge, so it is connected after create.
+	PrimaryAttachAfterCreate
+)
 
 // DependentContainer holds info about a container that depends on another
 // via network_mode: container:X

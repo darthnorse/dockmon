@@ -2,6 +2,9 @@ package update
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,7 +77,7 @@ func TestNetworkModeNetwork(t *testing.T) {
 func TestExtractNetworkConfig_NetworkModeByIDPicksThatNetwork(t *testing.T) {
 	// Map iteration order is random; repeat so a lucky fallback pick cannot pass.
 	for i := 0; i < 50; i++ {
-		primary, additional, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID))
+		primary, additional, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID), false)
 		if primary == nil || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want lan", i, primary)
 		}
@@ -84,16 +87,16 @@ func TestExtractNetworkConfig_NetworkModeByIDPicksThatNetwork(t *testing.T) {
 	}
 }
 
-func TestExtractConfig_PrimaryIsNetworkMode(t *testing.T) {
+func TestExtractConfig_PrimaryAttach(t *testing.T) {
 	cases := []struct {
 		name        string
 		networkMode string
-		want        bool
+		want        PrimaryAttach
 	}{
-		{"mode names the primary", "lan", true},
-		{"mode is the primary's ID", lanNetworkID, true},
-		{"bridge mode, primary chosen by fallback", "bridge", false},
-		{"mode network disconnected", "gone", false},
+		{"mode names the primary", "lan", PrimaryAttachAtCreate},
+		{"mode is the primary's ID", lanNetworkID, PrimaryAttachAtCreate},
+		{"bridge mode without the bridge attached", "bridge", PrimaryAttachByAPI},
+		{"mode network disconnected", "gone", PrimaryAttachByAPI},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,8 +105,8 @@ func TestExtractConfig_PrimaryIsNetworkMode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ExtractConfig: %v", err)
 			}
-			if extracted.PrimaryIsNetworkMode != tc.want {
-				t.Errorf("PrimaryIsNetworkMode = %v, want %v", extracted.PrimaryIsNetworkMode, tc.want)
+			if extracted.PrimaryAttach != tc.want {
+				t.Errorf("PrimaryAttach = %v, want %v", extracted.PrimaryAttach, tc.want)
 			}
 		})
 	}
@@ -116,8 +119,116 @@ func TestExtractConfig_PrimaryWithoutStaticConfigIsNotFlagged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractConfig: %v", err)
 	}
-	if extracted.NetworkingConfig != nil || extracted.PrimaryIsNetworkMode {
-		t.Errorf("expected no create-time endpoint, got %+v (flag %v)", extracted.NetworkingConfig, extracted.PrimaryIsNetworkMode)
+	if extracted.NetworkingConfig != nil || extracted.PrimaryAttach != PrimaryAttachByAPI {
+		t.Errorf("expected no create-time endpoint, got %+v (attach %v)", extracted.NetworkingConfig, extracted.PrimaryAttach)
+	}
+}
+
+const bridgeNetworkID = "3333333333333333333333333333333333333333333333333333333333333333"
+
+// onBridgeInspect describes a container started on the default bridge and later connected to
+// custom networks; ipOctet 0 means a plain endpoint.
+func onBridgeInspect(networkMode string, custom map[string]int) *types.ContainerJSON {
+	networks := map[string]*network.EndpointSettings{
+		"bridge": {NetworkID: bridgeNetworkID, IPAddress: "172.17.0.2"},
+	}
+	for name, ipOctet := range custom {
+		endpoint := &network.EndpointSettings{NetworkID: strings.Repeat(name[:1], 64)}
+		if ipOctet != 0 {
+			endpoint.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: fmt.Sprintf("10.0.%d.9", ipOctet)}
+		}
+		networks[name] = endpoint
+	}
+	return &types.ContainerJSON{
+		ContainerJSONBase: &types.ContainerJSONBase{
+			Name:       "/app",
+			HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(networkMode)},
+		},
+		Config:          &container.Config{Image: "app:1"},
+		NetworkSettings: &types.NetworkSettings{Networks: networks},
+	}
+}
+
+// A create-time endpoint naming any network other than NetworkMode's replaces the default
+// bridge, so on the bridge every custom network is connected after create.
+func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
+	cases := []struct {
+		name        string
+		networkMode string
+		custom      map[string]int
+		wantPrimary string
+		wantAttach  PrimaryAttach
+		wantExtra   []string
+	}{
+		{"bridge + static", "bridge", map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
+		{"default + static", "default", map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
+		{"bridge by network ID", bridgeNetworkID, map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
+		{"two static: first by name", "bridge", map[string]int{"lan": 1, "be": 2}, "be", PrimaryAttachAfterCreate, []string{"lan"}},
+		{"static preferred over plain", "bridge", map[string]int{"a-plain": 0, "lan": 1}, "lan", PrimaryAttachAfterCreate, []string{"a-plain"}},
+		{"plain is connected, not dropped", "bridge", map[string]int{"lan": 0}, "", PrimaryAttachByAPI, []string{"lan"}},
+		{"all plain", "bridge", map[string]int{"a": 0, "b": 0}, "", PrimaryAttachByAPI, []string{"a", "b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertNetworkSplit(t, func() *types.ContainerJSON { return onBridgeInspect(tc.networkMode, tc.custom) }, false, tc.wantPrimary, tc.wantAttach, tc.wantExtra)
+		})
+	}
+}
+
+// assertNetworkSplit rebuilds the inspect each iteration so map order varies.
+func assertNetworkSplit(t *testing.T, inspect func() *types.ContainerJSON, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
+	t.Helper()
+	for i := 0; i < 50; i++ {
+		primary, additional, attach := extractNetworkConfig(quietLogger(), inspect(), isPodman)
+		var gotPrimary string
+		if primary != nil {
+			if len(primary.EndpointsConfig) != 1 {
+				t.Fatalf("iteration %d: want one create endpoint, got %v", i, slices.Sorted(maps.Keys(primary.EndpointsConfig)))
+			}
+			gotPrimary = slices.Sorted(maps.Keys(primary.EndpointsConfig))[0]
+		}
+		if gotPrimary != wantPrimary || attach != wantAttach {
+			t.Fatalf("iteration %d: primary %q attach %v, want %q attach %v", i, gotPrimary, attach, wantPrimary, wantAttach)
+		}
+		if got := slices.Sorted(maps.Keys(additional)); !slices.Equal(got, wantExtra) {
+			t.Fatalf("iteration %d: additional %v, want %v", i, got, wantExtra)
+		}
+	}
+}
+
+// Outside the attached-default-bridge shape nothing attaches a plain fallback network at create,
+// so it must be connected afterwards; a configured one is still the create-time primary.
+func TestExtractNetworkConfig_Fallback(t *testing.T) {
+	cases := []struct {
+		name            string
+		networkMode     string
+		bridgeOnInspect bool
+		podman          bool
+		custom          map[string]int
+		wantPrimary     string
+		wantExtra       []string
+	}{
+		{"mode network disconnected, plain", "gone", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
+		{"bridge disconnected, plain", "bridge", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
+		{"two plain", "gone", false, false, map[string]int{"a": 0, "b": 0}, "", []string{"a", "b"}},
+		{"static preferred over plain", "gone", false, false, map[string]int{"a-plain": 0, "lan": 1}, "lan", []string{"a-plain"}},
+		{"two static: first by name", "gone", false, false, map[string]int{"lan": 1, "be": 2}, "be", []string{"lan"}},
+		{"bridge disconnected, static", "bridge", false, false, map[string]int{"lan": 1}, "lan", nil},
+		{"podman default and plain", "bridge", false, true, map[string]int{"podman": 0, "lan": 0}, "", []string{"lan", "podman"}},
+		{"podman default and static", "bridge", false, true, map[string]int{"podman": 0, "lan": 1}, "lan", []string{"podman"}},
+		{"podman with a bridge entry", "bridge", true, true, map[string]int{"lan": 1}, "lan", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inspect := func() *types.ContainerJSON {
+				i := onBridgeInspect(tc.networkMode, tc.custom)
+				if !tc.bridgeOnInspect {
+					delete(i.NetworkSettings.Networks, "bridge")
+				}
+				return i
+			}
+			assertNetworkSplit(t, inspect, tc.podman, tc.wantPrimary, PrimaryAttachByAPI, tc.wantExtra)
+		})
 	}
 }
 
@@ -181,14 +292,14 @@ func shortIDDuplicateInspect() *types.ContainerJSON {
 
 func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		primary, additional, primaryIsNetworkMode := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect())
+		primary, additional, attach := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect(), false)
 		if primary == nil || len(primary.EndpointsConfig) != 1 || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want only lan", i, primary)
 		}
 		if len(additional) != 0 {
 			t.Fatalf("iteration %d: additional = %+v, want none", i, additional)
 		}
-		if !primaryIsNetworkMode {
+		if attach != PrimaryAttachAtCreate {
 			t.Fatalf("iteration %d: primary should be the NetworkMode network", i)
 		}
 	}

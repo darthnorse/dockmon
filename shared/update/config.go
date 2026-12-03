@@ -3,6 +3,8 @@ package update
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/docker/docker/api/types"
@@ -73,17 +75,17 @@ func ExtractConfig(
 	// overrides that shadow the new image's ENV directives.
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
-	primaryNetConfig, additionalNetworks, primaryIsNetworkMode := extractNetworkConfig(log, inspect)
+	primaryNetConfig, additionalNetworks, primaryAttach := extractNetworkConfig(log, inspect, isPodman)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
 	return &ExtractedConfig{
-		Config:               &newConfig,
-		HostConfig:           &newHostConfig,
-		NetworkingConfig:     primaryNetConfig,
-		PrimaryIsNetworkMode: primaryIsNetworkMode,
-		AdditionalNets:       additionalNetworks,
-		ContainerName:        containerName,
+		Config:           &newConfig,
+		HostConfig:       &newHostConfig,
+		NetworkingConfig: primaryNetConfig,
+		PrimaryAttach:    primaryAttach,
+		AdditionalNets:   additionalNetworks,
+		ContainerName:    containerName,
 	}, nil
 }
 
@@ -215,15 +217,14 @@ func ExtractUserEnv(
 	return userEnv
 }
 
-// extractNetworkConfig extracts network configuration from container. The bool reports whether
-// the returned primary endpoint is the network HostConfig.NetworkMode names.
 func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *types.ContainerJSON,
-) (*network.NetworkingConfig, map[string]*network.EndpointSettings, bool) {
+	isPodman bool,
+) (*network.NetworkingConfig, map[string]*network.EndpointSettings, PrimaryAttach) {
 
 	if inspect.NetworkSettings == nil || inspect.NetworkSettings.Networks == nil {
-		return nil, nil, false
+		return nil, nil, PrimaryAttachByAPI
 	}
 
 	networks := inspect.NetworkSettings.Networks
@@ -231,7 +232,7 @@ func extractNetworkConfig(
 
 	// Handle special network modes - no network config needed
 	if strings.HasPrefix(networkMode, "container:") || networkMode == "host" || networkMode == "none" {
-		return nil, nil, false
+		return nil, nil, PrimaryAttachByAPI
 	}
 
 	// Filter to custom networks only (exclude bridge, host, none)
@@ -245,39 +246,42 @@ func extractNetworkConfig(
 	aliasOf := dropNetworkIDAliases(customNetworks)
 
 	if len(customNetworks) == 0 {
-		return nil, nil, false
+		return nil, nil, PrimaryAttachByAPI
 	}
 
+	endpoints := make(map[string]*network.EndpointSettings, len(customNetworks))
+	for name, data := range customNetworks {
+		endpoints[name] = buildEndpointConfig(data)
+	}
+
+	attach := PrimaryAttachByAPI
 	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
-	primaryIsNetworkMode := primaryNetwork != ""
-	if !primaryIsNetworkMode {
-		for name := range customNetworks {
-			primaryNetwork = name
-			break
+	if primaryNetwork != "" {
+		attach = PrimaryAttachAtCreate
+	} else {
+		// A plain fallback is never sent at create: on undetected Podman it could replace the
+		// default network, and a mismatched endpoint can fail create for a container with a MAC.
+		primaryNetwork = firstWithStaticConfig(endpoints)
+		if !isPodman && onDefaultBridge(networkMode, networks["bridge"]) {
+			attach = PrimaryAttachAfterCreate
 		}
 	}
 
 	var primaryNetConfig *network.NetworkingConfig
 	additionalNetworks := make(map[string]*network.EndpointSettings)
 
-	for networkName, networkData := range customNetworks {
-		endpointConfig := buildEndpointConfig(networkData)
-
-		if networkName == primaryNetwork {
-			hasConfig := endpointConfig.IPAMConfig != nil ||
-				len(endpointConfig.Aliases) > 0 ||
-				len(endpointConfig.Links) > 0
-
-			if hasConfig {
-				primaryNetConfig = &network.NetworkingConfig{
-					EndpointsConfig: map[string]*network.EndpointSettings{
-						networkName: endpointConfig,
-					},
-				}
-				log.Debugf("Primary network %s has static config (IP/aliases/links)", networkName)
-			}
-		} else {
+	for networkName, endpointConfig := range endpoints {
+		if networkName != primaryNetwork {
 			additionalNetworks[networkName] = endpointConfig
+			continue
+		}
+		if hasStaticConfig(endpointConfig) {
+			primaryNetConfig = &network.NetworkingConfig{
+				EndpointsConfig: map[string]*network.EndpointSettings{
+					networkName: endpointConfig,
+				},
+			}
+			log.Debugf("Primary network %s has static config (IP/aliases/links)", networkName)
 		}
 	}
 
@@ -287,7 +291,34 @@ func extractNetworkConfig(
 		log.Debugf("Extracted %d additional networks for post-creation connection", len(additionalNetworks))
 	}
 
-	return primaryNetConfig, additionalNetworks, primaryIsNetworkMode && primaryNetConfig != nil
+	if primaryNetConfig == nil {
+		return nil, additionalNetworks, PrimaryAttachByAPI
+	}
+	return primaryNetConfig, additionalNetworks, attach
+}
+
+// onDefaultBridge reports whether NetworkMode is the default bridge and the container is still
+// attached to it. Docker records that mode as bridge, default (Docker 24) or the bridge's ID.
+func onDefaultBridge(mode string, bridge *network.EndpointSettings) bool {
+	if bridge == nil {
+		return false
+	}
+	return mode == "bridge" || mode == "default" || (bridge.NetworkID != "" && mode == bridge.NetworkID)
+}
+
+// firstWithStaticConfig returns the first network by name whose endpoint carries user config, so
+// the choice of the one network whose connect failure is fatal does not depend on map order.
+func firstWithStaticConfig(endpoints map[string]*network.EndpointSettings) string {
+	for _, name := range slices.Sorted(maps.Keys(endpoints)) {
+		if hasStaticConfig(endpoints[name]) {
+			return name
+		}
+	}
+	return ""
+}
+
+func hasStaticConfig(endpoint *network.EndpointSettings) bool {
+	return endpoint.IPAMConfig != nil || len(endpoint.Aliases) > 0 || len(endpoint.Links) > 0
 }
 
 // networkModeNetwork returns the custom network that mode names, by network name, full network ID

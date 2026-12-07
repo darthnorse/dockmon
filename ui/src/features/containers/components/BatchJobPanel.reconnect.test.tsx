@@ -139,7 +139,7 @@ describe('BatchJobPanel', () => {
 
     vi.mocked(apiClient.get).mockResolvedValue(makeJob('completed', 'success'))
     await act(async () => {
-      wsHandler?.({ type: 'batch_job_update', data: { job_id: JOB_ID, status: 'completed' } } as WebSocketMessage)
+      wsHandler?.({ type: 'batch_job_update', data: { job_id: JOB_ID, status: 'completed' } })
     })
     await flush()
 
@@ -162,7 +162,7 @@ describe('BatchJobPanel', () => {
     expect(screen.getByText('Failed to load batch job')).toBeInTheDocument()
 
     await act(async () => {
-      wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'success' } } as WebSocketMessage)
+      wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'success' } })
     })
 
     expect(screen.queryByText('Failed to load batch job')).not.toBeInTheDocument()
@@ -229,7 +229,7 @@ describe('BatchJobPanel', () => {
 
     await act(async () => {
       for (let i = 0; i < 5; i++) {
-        wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'running' } } as WebSocketMessage)
+        wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'running' } })
       }
     })
     expect(apiClient.get).toHaveBeenCalledTimes(1)
@@ -259,7 +259,7 @@ describe('BatchJobPanel', () => {
       wsHandler?.({
         type: 'batch_job_update',
         data: { job_id: JOB_ID, status: 'completed', completed_items: 1, success_items: 1 },
-      } as WebSocketMessage)
+      })
     })
     await act(async () => resolveRefresh(makeJob('running')))
     await flush()
@@ -290,7 +290,7 @@ describe('BatchJobPanel', () => {
 
     expect(screen.queryByText('caddy', { selector: 'div' })).not.toBeInTheDocument()
     await act(async () => {
-      wsHandler?.({ type: 'batch_job_update', data: { job_id: 'job_next', status: 'completed' } } as WebSocketMessage)
+      wsHandler?.({ type: 'batch_job_update', data: { job_id: 'job_next', status: 'completed' } })
     })
     await flush(3000)
     expect(onJobComplete).not.toHaveBeenCalled()
@@ -313,7 +313,7 @@ describe('BatchJobPanel', () => {
     await flush()
 
     await act(async () => {
-      wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'running' } } as WebSocketMessage)
+      wsHandler?.({ type: 'batch_item_update', data: { job_id: JOB_ID, item_id: 1, status: 'running' } })
     })
     await act(async () => resolveRefresh({ ...makeJob('running'), items: [{ ...makeJob('running').items[0], status: 'queued' }] }))
     await flush()
@@ -330,7 +330,7 @@ describe('BatchJobPanel', () => {
     await flush()
 
     await act(async () => {
-      wsHandler?.({ type: 'batch_job_update', data: { job_id: JOB_ID, status: 'completed' } } as WebSocketMessage)
+      wsHandler?.({ type: 'batch_job_update', data: { job_id: JOB_ID, status: 'completed' } })
     })
     await act(async () => rejectFirst(new ApiError('Internal server error', 500)))
     await flush()

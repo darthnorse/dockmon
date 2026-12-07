@@ -15,7 +15,6 @@ import { LoginPage } from './LoginPage'
 import { AuthProvider } from './AuthContext'
 import { authApi } from './api'
 import { useOIDCStatus } from '@/hooks/useOIDC'
-import type { OIDCStatus } from '@/types/oidc'
 
 vi.mock('./api', () => ({
   authApi: {
@@ -91,7 +90,7 @@ describe('LoginPage — OIDC status loading guard', () => {
           sso_default: false,
           local_login_disabled: true,
           local_login_env_override: false,
-        } as OIDCStatus,
+        },
       })
     )
 

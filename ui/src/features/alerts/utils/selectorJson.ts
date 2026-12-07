@@ -6,7 +6,7 @@ export function parseSelectorJson(json: string | null | undefined): SelectorJson
   try {
     const parsed: unknown = JSON.parse(json)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
-    return parsed as SelectorJson
+    return parsed
   } catch {
     return {}
   }

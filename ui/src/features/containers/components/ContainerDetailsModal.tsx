@@ -94,7 +94,7 @@ export function ContainerDetailsModal({
     // Used when modal opened from dashboard
     const stats = containerStats.get(containerId)
     if (stats) {
-      return stats as Container
+      return stats
     }
 
     // Use fallback during data gap (container recreated but not yet in cache)

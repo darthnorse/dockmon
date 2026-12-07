@@ -325,7 +325,7 @@ export function HostTable({ onEditHost, searchQuery = '' }: HostTableProps = {})
   // Initialize sorting from preferences when loaded
   useEffect(() => {
     if (preferences?.host_table_sort) {
-      setSorting(preferences.host_table_sort as SortingState)
+      setSorting(preferences.host_table_sort)
     }
   }, [preferences?.host_table_sort])
 

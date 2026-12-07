@@ -136,7 +136,7 @@ export function useRenameStack() {
     mutationFn: async ({ name, new_name }: { name: string; new_name: string }) => {
       return apiClient.put<Stack>(
         `/stacks/${encodeURIComponent(name)}/rename`,
-        { new_name } as RenameStackRequest
+        { new_name } satisfies RenameStackRequest
       )
     },
     onSuccess: (_, variables) => {
@@ -164,7 +164,7 @@ export function useCopyStack() {
     mutationFn: async ({ name, dest_name }: { name: string; dest_name: string }) => {
       return apiClient.post<Stack>(
         `/stacks/${encodeURIComponent(name)}/copy`,
-        { dest_name } as CopyStackRequest
+        { dest_name } satisfies CopyStackRequest
       )
     },
     onSuccess: (_, variables) => {

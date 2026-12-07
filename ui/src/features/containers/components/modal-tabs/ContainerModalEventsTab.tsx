@@ -39,7 +39,7 @@ const EVENT_TYPE_OPTIONS = [
 export function ContainerModalEventsTab({ hostId, containerId }: ContainerModalEventsTabProps) {
   const [filters, setFilters] = useState({
     hours: 24,
-    severity: '' as string,
+    severity: '',
     eventType: '',
     search: '',
   })

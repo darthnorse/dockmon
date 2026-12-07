@@ -424,7 +424,7 @@ export function ContainerTable({ hostId: propHostId, scrollElement }: ContainerT
   // Initialize sorting from preferences when loaded
   useEffect(() => {
     if (preferences?.container_table_sort) {
-      setSorting(preferences.container_table_sort as SortingState)
+      setSorting(preferences.container_table_sort)
     }
   }, [preferences?.container_table_sort])
 

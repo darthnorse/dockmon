@@ -1,0 +1,313 @@
+package update
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/docker/docker/api/types/versions"
+	"github.com/docker/docker/client"
+	"github.com/sirupsen/logrus"
+)
+
+const (
+	fakeOldID = "0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123"
+	fakeNewID = "fedcba987654fedcba987654fedcba987654fedcba987654fedcba987654fedc"
+)
+
+var apiVersionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
+
+// fakeDaemon serves the calls of a successful Update and records what DockMon sends on the wire.
+type fakeDaemon struct {
+	t          *testing.T
+	oldInspect string
+
+	mu         sync.Mutex
+	createBody map[string]any
+	connects   map[string]map[string]any
+	endpoints  map[string]json.RawMessage
+}
+
+func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := apiVersionPrefix.ReplaceAllString(r.URL.Path, "")
+	body, _ := io.ReadAll(r.Body)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	switch {
+	case r.Method == http.MethodPost && path == "/images/create":
+		io.WriteString(w, `{"status":"Pull complete"}`+"\n")
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json"):
+		io.WriteString(w, `{"Id":"sha256:img","Config":{"Env":[],"Labels":{}}}`)
+	case r.Method == http.MethodGet && path == "/containers/json":
+		io.WriteString(w, `[]`)
+	case r.Method == http.MethodGet && path == "/containers/"+fakeOldID+"/json":
+		io.WriteString(w, d.oldInspect)
+	case r.Method == http.MethodGet && path == "/containers/"+fakeNewID+"/json":
+		networks, _ := json.Marshal(d.endpoints)
+		io.WriteString(w, `{"Id":"`+fakeNewID+`","Name":"/web","State":{"Running":true,"Health":{"Status":"healthy"}},`+
+			`"Config":{},"HostConfig":{},"NetworkSettings":{"Networks":`+string(networks)+`}}`)
+	case r.Method == http.MethodPost && path == "/containers/create":
+		if err := json.Unmarshal(body, &d.createBody); err != nil {
+			d.t.Errorf("create body is not JSON: %v", err)
+		}
+		var req struct {
+			NetworkingConfig *struct{ EndpointsConfig map[string]json.RawMessage }
+		}
+		json.Unmarshal(body, &req)
+		if req.NetworkingConfig != nil {
+			for name, ep := range req.NetworkingConfig.EndpointsConfig {
+				d.endpoints[name] = ep
+			}
+		}
+		w.WriteHeader(http.StatusCreated)
+		io.WriteString(w, `{"Id":"`+fakeNewID+`","Warnings":[]}`)
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/networks/") && strings.HasSuffix(path, "/connect"):
+		name := strings.TrimSuffix(strings.TrimPrefix(path, "/networks/"), "/connect")
+		var req map[string]any
+		if err := json.Unmarshal(body, &req); err != nil {
+			d.t.Errorf("connect body is not JSON: %v", err)
+		}
+		d.connects[name] = req
+		var raw struct{ EndpointConfig json.RawMessage }
+		json.Unmarshal(body, &raw)
+		d.endpoints[name] = raw.EndpointConfig
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodPost && (strings.HasSuffix(path, "/stop") || strings.HasSuffix(path, "/rename") || strings.HasSuffix(path, "/start")):
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/"):
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		d.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"message":"not found"}`)
+	}
+}
+
+// runUpdateAgainstFake drives a full Update over HTTP and returns what the fake daemon received.
+func runUpdateAgainstFake(t *testing.T, apiVersion, oldInspect string) *fakeDaemon {
+	t.Helper()
+	d := &fakeDaemon{t: t, oldInspect: oldInspect, connects: map[string]map[string]any{}, endpoints: map[string]json.RawMessage{}}
+	server := httptest.NewServer(d)
+	t.Cleanup(server.Close)
+
+	cli, err := client.NewClientWithOpts(client.WithHost(server.URL), client.WithVersion(apiVersion), client.WithHTTPClient(server.Client()))
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	result := NewUpdater(cli, log, UpdaterOptions{SupportsNetworkingConfig: !versions.LessThan(apiVersion, "1.44")}).Update(context.Background(), UpdateRequest{
+		ContainerID:   fakeOldID,
+		NewImage:      "app:2",
+		StopTimeout:   1,
+		HealthTimeout: 5,
+	})
+	if !result.Success {
+		t.Fatalf("update failed: %s", result.Error)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.createBody == nil {
+		t.Fatal("no create request reached the daemon")
+	}
+	return d
+}
+
+func inspectJSON(networkMode, portBindings, networks string) string {
+	return inspectJSONWithMAC(networkMode, portBindings, networks, "")
+}
+
+func inspectJSONWithMAC(networkMode, portBindings, networks, mac string) string {
+	return `{"Id":"` + fakeOldID + `","Name":"/web","Image":"sha256:old",` +
+		`"State":{"Running":true},` +
+		`"Config":{"Image":"app:1","Cmd":["sleep","600"],"Env":["A=1"],"Labels":{},"MacAddress":"` + mac + `"},` +
+		`"HostConfig":{"NetworkMode":"` + networkMode + `","PortBindings":` + portBindings + `},` +
+		`"NetworkSettings":{"Networks":` + networks + `}}`
+}
+
+var createBodyAPIVersions = []string{"1.43", "1.44"}
+
+func jsonField(t *testing.T, value any, path ...string) (any, bool) {
+	t.Helper()
+	for _, key := range path {
+		object, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("%v: parent of %q is %T, not an object", path, key, value)
+		}
+		if value, ok = object[key]; !ok {
+			return nil, false
+		}
+	}
+	return value, true
+}
+
+func assertJSONField(t *testing.T, value any, want any, path ...string) {
+	t.Helper()
+	got, ok := jsonField(t, value, path...)
+	if !ok {
+		t.Errorf("%s: absent, want %v", strings.Join(path, "."), want)
+		return
+	}
+	if got != want {
+		t.Errorf("%s = %#v, want %#v", strings.Join(path, "."), got, want)
+	}
+}
+
+func assertJSONFieldAbsent(t *testing.T, value any, path ...string) {
+	t.Helper()
+	if got, ok := jsonField(t, value, path...); ok {
+		t.Errorf("%s = %#v, want absent", strings.Join(path, "."), got)
+	}
+}
+
+func assertNoAddressFields(t *testing.T, endpoint any) {
+	t.Helper()
+	assertJSONField(t, endpoint, nil, "IPAMConfig")
+	for _, key := range []string{"IPAddress", "GlobalIPv6Address", "Gateway", "IPv6Gateway", "MacAddress"} {
+		assertJSONField(t, endpoint, "", key)
+	}
+}
+
+func TestCreateBody_NoStaticIPSendsNoEndpoint(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{}`,
+				`{"lan":{"IPAMConfig":null,"Aliases":["0123456789ab"],"NetworkID":"n1","IPAddress":"172.30.0.2","IPPrefixLen":24,"Gateway":"172.30.0.1","MacAddress":"02:42:ac:1e:00:02"}}`))
+
+			assertJSONFieldAbsent(t, d.createBody, "NetworkingConfig")
+			assertJSONField(t, d.createBody, "lan", "HostConfig", "NetworkMode")
+			if len(d.connects) != 0 {
+				t.Errorf("want no network connects, got %v", d.connects)
+			}
+		})
+	}
+}
+
+func TestCreateBody_EndpointWithoutStaticIPCarriesNoAddresses(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{}`,
+				`{"lan":{"IPAMConfig":{"IPv4Address":"","IPv6Address":""},"Aliases":["web","0123456789ab"],"NetworkID":"n1",`+
+					`"IPAddress":"172.30.0.2","IPPrefixLen":24,"Gateway":"172.30.0.1","GlobalIPv6Address":"fd00::2","MacAddress":"02:42:ac:1e:00:02"},`+
+					`"other":{"IPAMConfig":null,"Aliases":["db"],"NetworkID":"n2","IPAddress":"172.31.0.2"}}`))
+
+			lan, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "lan")
+			if !ok {
+				t.Fatal("primary endpoint lan not sent at create")
+			}
+			assertNoAddressFields(t, lan)
+			other, ok := jsonField(t, d.connects["other"], "EndpointConfig")
+			if !ok {
+				t.Fatal("network other was not connected")
+			}
+			assertNoAddressFields(t, other)
+		})
+	}
+}
+
+func TestCreateBody_StaticIPv4AndIPv6RoundTrip(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{}`,
+				`{"lan":{"IPAMConfig":{"IPv4Address":"172.30.0.10","IPv6Address":"fd00:30::10"},"NetworkID":"n1","IPAddress":"172.30.0.10","GlobalIPv6Address":"fd00:30::10"},`+
+					`"backend":{"IPAMConfig":{"IPv4Address":"172.31.0.20","IPv6Address":"fd00:31::20"},"NetworkID":"n2","IPAddress":"172.31.0.20","GlobalIPv6Address":"fd00:31::20"}}`))
+
+			lan, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "lan")
+			if !ok {
+				t.Fatal("primary endpoint lan not sent at create")
+			}
+			assertJSONField(t, lan, "172.30.0.10", "IPAMConfig", "IPv4Address")
+			assertJSONField(t, lan, "fd00:30::10", "IPAMConfig", "IPv6Address")
+			assertJSONField(t, lan, "", "IPAddress")
+
+			backend, ok := jsonField(t, d.connects["backend"], "EndpointConfig")
+			if !ok {
+				t.Fatal("network backend was not connected")
+			}
+			assertJSONField(t, backend, "172.31.0.20", "IPAMConfig", "IPv4Address")
+			assertJSONField(t, backend, "fd00:31::20", "IPAMConfig", "IPv6Address")
+		})
+	}
+}
+
+func TestCreateBody_PortBindingHostIPsRoundTrip(t *testing.T) {
+	bindings := `{"80/tcp":[{"HostIp":"","HostPort":"8080"}],"81/tcp":[{"HostIp":"0.0.0.0","HostPort":"8081"}],` +
+		`"82/tcp":[{"HostIp":"::","HostPort":"8082"}],"83/tcp":[{"HostIp":"192.168.1.10","HostPort":"8083"}],` +
+		`"84/udp":[{"HostPort":"8084"}]}`
+	want := map[string][2]string{
+		"80/tcp": {"", "8080"},
+		"81/tcp": {"0.0.0.0", "8081"},
+		"82/tcp": {"::", "8082"},
+		"83/tcp": {"192.168.1.10", "8083"},
+		"84/udp": {"", "8084"},
+	}
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("bridge", bindings, `{"bridge":{"NetworkID":"b1","IPAddress":"172.17.0.2"}}`))
+
+			sent, _ := jsonField(t, d.createBody, "HostConfig", "PortBindings")
+			ports, ok := sent.(map[string]any)
+			if !ok || len(ports) != len(want) {
+				t.Fatalf("PortBindings = %#v, want %d ports", sent, len(want))
+			}
+			for port, w := range want {
+				list, ok := ports[port].([]any)
+				if !ok || len(list) != 1 {
+					t.Errorf("%s: bindings = %#v, want one", port, ports[port])
+					continue
+				}
+				assertJSONField(t, list[0], w[0], "HostIp")
+				assertJSONField(t, list[0], w[1], "HostPort")
+			}
+		})
+	}
+}
+
+// Today addresses are opaque strings: malformed or non-canonical values from inspect reach create unchanged.
+func TestCreateBody_MalformedAddressesPassThroughVerbatim(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{"85/tcp":[{"HostIp":"bogus","HostPort":"8085"}]}`,
+				`{"lan":{"IPAMConfig":{"IPv4Address":"not-an-ip","IPv6Address":"fd00:DEAD:0::10"},"NetworkID":"n1","IPAddress":"garbage"}}`))
+
+			lan, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "lan")
+			if !ok {
+				t.Fatal("primary endpoint lan not sent at create")
+			}
+			assertJSONField(t, lan, "not-an-ip", "IPAMConfig", "IPv4Address")
+			assertJSONField(t, lan, "fd00:DEAD:0::10", "IPAMConfig", "IPv6Address")
+			assertJSONField(t, lan, "", "IPAddress")
+			binding, _ := jsonField(t, d.createBody, "HostConfig", "PortBindings", "85/tcp")
+			if list, ok := binding.([]any); !ok || len(list) != 1 {
+				t.Fatalf("85/tcp bindings = %#v", binding)
+			} else {
+				assertJSONField(t, list[0], "bogus", "HostIp")
+			}
+		})
+	}
+}
+
+func TestCreateBody_ConfiguredMACIsSentTopLevelOnlyBelowAPI144(t *testing.T) {
+	const mac = "02:42:dc:00:00:5a"
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSONWithMAC("lan", `{}`,
+				`{"lan":{"IPAMConfig":{"IPv4Address":"172.30.0.10"},"NetworkID":"n1","IPAddress":"172.30.0.10","MacAddress":"`+mac+`"}}`, mac))
+
+			if versions.LessThan(api, "1.44") {
+				assertJSONField(t, d.createBody, mac, "MacAddress")
+			} else {
+				assertJSONFieldAbsent(t, d.createBody, "MacAddress")
+			}
+			assertJSONField(t, d.createBody, "", "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
+		})
+	}
+}

@@ -1,0 +1,40 @@
+{
+    "Id": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+    "RepoTags": [
+        "alpine:latest"
+    ],
+    "RepoDigests": [
+        "alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+    ],
+    "Comment": "buildkit.dockerfile.v0",
+    "Created": "2026-12-04T01:25:37.117036296Z",
+    "Config": {
+        "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "Cmd": [
+            "/bin/sh"
+        ],
+        "WorkingDir": "/"
+    },
+    "Architecture": "amd64",
+    "Os": "linux",
+    "Size": 8460337,
+    "GraphDriver": {
+        "Data": {
+            "MergedDir": "/var/lib/docker/overlay2/b947a030b3110d810eeb3345eafd07f611349e4611869f8de0704dc97278d18b/merged",
+            "UpperDir": "/var/lib/docker/overlay2/b947a030b3110d810eeb3345eafd07f611349e4611869f8de0704dc97278d18b/diff",
+            "WorkDir": "/var/lib/docker/overlay2/b947a030b3110d810eeb3345eafd07f611349e4611869f8de0704dc97278d18b/work"
+        },
+        "Name": "overlay2"
+    },
+    "RootFS": {
+        "Type": "layers",
+        "Layers": [
+            "sha256:f06a042ab2cdded37f93960b6115f8f9353d0fdb3648c09731744a180e847cd7"
+        ]
+    },
+    "Metadata": {
+        "LastTagTime": "0001-01-01T00:00:00Z"
+    }
+}

@@ -1,0 +1,214 @@
+{
+    "Id": "cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891",
+    "Created": "2026-12-10T15:27:39.522156716Z",
+    "Path": "sleep",
+    "Args": [
+        "3600"
+    ],
+    "State": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 584807,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-10T15:27:39.545945902Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+    "ResolvConfPath": "/var/lib/docker/containers/cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891/hostname",
+    "HostsPath": "/var/lib/docker/containers/cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891/hosts",
+    "LogPath": "/var/lib/docker/containers/cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891/cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891-json.log",
+    "Name": "/agentpre-fixture-static",
+    "RestartCount": 0,
+    "Driver": "overlay2",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "docker-default",
+    "ExecIDs": null,
+    "HostConfig": {
+        "Binds": null,
+        "ContainerIDFile": "",
+        "LogConfig": {
+            "Type": "json-file",
+            "Config": {}
+        },
+        "NetworkMode": "agentpre-fixture-net",
+        "PortBindings": {},
+        "RestartPolicy": {
+            "Name": "no",
+            "MaximumRetryCount": 0
+        },
+        "AutoRemove": false,
+        "VolumeDriver": "",
+        "VolumesFrom": null,
+        "ConsoleSize": [
+            0,
+            0
+        ],
+        "CapAdd": null,
+        "CapDrop": null,
+        "CgroupnsMode": "private",
+        "Dns": null,
+        "DnsOptions": [],
+        "DnsSearch": [],
+        "ExtraHosts": null,
+        "GroupAdd": null,
+        "IpcMode": "private",
+        "Cgroup": "",
+        "Links": null,
+        "OomScoreAdj": 0,
+        "PidMode": "",
+        "Privileged": false,
+        "PublishAllPorts": false,
+        "ReadonlyRootfs": false,
+        "SecurityOpt": null,
+        "UTSMode": "",
+        "UsernsMode": "",
+        "ShmSize": 67108864,
+        "Runtime": "runc",
+        "Isolation": "",
+        "CpuShares": 0,
+        "Memory": 0,
+        "NanoCpus": 0,
+        "CgroupParent": "",
+        "BlkioWeight": 0,
+        "BlkioWeightDevice": [],
+        "BlkioDeviceReadBps": [],
+        "BlkioDeviceWriteBps": [],
+        "BlkioDeviceReadIOps": [],
+        "BlkioDeviceWriteIOps": [],
+        "CpuPeriod": 0,
+        "CpuQuota": 0,
+        "CpuRealtimePeriod": 0,
+        "CpuRealtimeRuntime": 0,
+        "CpusetCpus": "",
+        "CpusetMems": "",
+        "Devices": [],
+        "DeviceCgroupRules": null,
+        "DeviceRequests": null,
+        "MemoryReservation": 0,
+        "MemorySwap": 0,
+        "MemorySwappiness": null,
+        "OomKillDisable": null,
+        "PidsLimit": null,
+        "Ulimits": [],
+        "CpuCount": 0,
+        "CpuPercent": 0,
+        "IOMaximumIOps": 0,
+        "IOMaximumBandwidth": 0,
+        "MaskedPaths": [
+            "/proc/acpi",
+            "/proc/asound",
+            "/proc/interrupts",
+            "/proc/kcore",
+            "/proc/keys",
+            "/proc/latency_stats",
+            "/proc/sched_debug",
+            "/proc/scsi",
+            "/proc/timer_list",
+            "/proc/timer_stats",
+            "/sys/devices/virtual/powercap",
+            "/sys/firmware"
+        ],
+        "ReadonlyPaths": [
+            "/proc/bus",
+            "/proc/fs",
+            "/proc/irq",
+            "/proc/sys",
+            "/proc/sysrq-trigger"
+        ]
+    },
+    "GraphDriver": {
+        "Data": {
+            "ID": "cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891",
+            "LowerDir": "/var/lib/docker/overlay2/d20ad50359d3df262a9ee97fbe6a27a441064d65ec6c1e7c25fda3063b43a5a8-init/diff:/var/lib/docker/overlay2/b947a030b3110d810eeb3345eafd07f611349e4611869f8de0704dc97278d18b/diff",
+            "MergedDir": "/var/lib/docker/overlay2/d20ad50359d3df262a9ee97fbe6a27a441064d65ec6c1e7c25fda3063b43a5a8/merged",
+            "UpperDir": "/var/lib/docker/overlay2/d20ad50359d3df262a9ee97fbe6a27a441064d65ec6c1e7c25fda3063b43a5a8/diff",
+            "WorkDir": "/var/lib/docker/overlay2/d20ad50359d3df262a9ee97fbe6a27a441064d65ec6c1e7c25fda3063b43a5a8/work"
+        },
+        "Name": "overlay2"
+    },
+    "Mounts": [],
+    "Config": {
+        "Hostname": "cb5ec9b272e2",
+        "Domainname": "",
+        "User": "",
+        "AttachStdin": false,
+        "AttachStdout": false,
+        "AttachStderr": false,
+        "Tty": false,
+        "OpenStdin": false,
+        "StdinOnce": false,
+        "Env": [
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        ],
+        "Cmd": [
+            "sleep",
+            "3600"
+        ],
+        "Image": "alpine:latest",
+        "Volumes": null,
+        "WorkingDir": "/",
+        "Entrypoint": null,
+        "Labels": {}
+    },
+    "NetworkSettings": {
+        "SandboxID": "c11b01b4d611f6a3774b41fcd858b83df3ae38a91e3cc7407de45977f6fff8a2",
+        "SandboxKey": "/var/run/docker/netns/c11b01b4d611",
+        "Ports": {},
+        "Networks": {
+            "agentpre-fixture-net": {
+                "IPAMConfig": {
+                    "IPv4Address": "172.31.250.10",
+                    "IPv6Address": ""
+                },
+                "Links": null,
+                "Aliases": null,
+                "DriverOpts": null,
+                "GwPriority": 0,
+                "NetworkID": "c6ab62a1035c5c223c064afc08474d7446ecb12ac9bb323755eed301a779d459",
+                "EndpointID": "d0d491c2fb6bf84ef4c2a463b18aa780468a525851c1e0980997b12e9da568e3",
+                "Gateway": "172.31.250.1",
+                "IPAddress": "172.31.250.10",
+                "MacAddress": "ba:26:2e:74:a1:fb",
+                "IPPrefixLen": 24,
+                "IPv6Gateway": "",
+                "GlobalIPv6Address": "",
+                "GlobalIPv6PrefixLen": 0,
+                "DNSNames": [
+                    "agentpre-fixture-static",
+                    "cb5ec9b272e2"
+                ]
+            },
+            "agentpre-fixture-net6": {
+                "IPAMConfig": {
+                    "IPv4Address": "",
+                    "IPv6Address": ""
+                },
+                "Links": null,
+                "Aliases": [],
+                "DriverOpts": {},
+                "GwPriority": 0,
+                "NetworkID": "9d79f41a14a1a8d5a4da09851eb05291c6c4ffc0dd6838705084068fe1afbc02",
+                "EndpointID": "9494a48aefc43e896db8a2e48ec9dee01a049082b0ace152040c26536461303b",
+                "Gateway": "172.31.251.1",
+                "IPAddress": "172.31.251.2",
+                "MacAddress": "9e:a7:7d:08:fc:16",
+                "IPPrefixLen": 24,
+                "IPv6Gateway": "fd00:dead:beef::1",
+                "GlobalIPv6Address": "fd00:dead:beef::2",
+                "GlobalIPv6PrefixLen": 64,
+                "DNSNames": [
+                    "agentpre-fixture-static",
+                    "cb5ec9b272e2"
+                ]
+            }
+        }
+    }
+}

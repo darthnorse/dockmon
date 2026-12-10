@@ -1,0 +1,188 @@
+{
+  "id": "cmd-list",
+  "payload": [
+    {
+      "Command": "true",
+      "Created": 1796916459,
+      "Env": {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Id": "8f9dd5f45b48f9729c223af78bd729db31696d392851cf3c89b63f161657f978",
+      "Image": "alpine:latest",
+      "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+      "Labels": {},
+      "Mounts": [],
+      "Names": [
+        "/agentpre-fixture-created"
+      ],
+      "NetworkSettings": {
+        "Networks": {
+          "bridge": {
+            "Aliases": null,
+            "DNSNames": null,
+            "DriverOpts": null,
+            "EndpointID": "",
+            "Gateway": "",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "GwPriority": 0,
+            "IPAMConfig": null,
+            "IPAddress": "",
+            "IPPrefixLen": 0,
+            "IPv6Gateway": "",
+            "Links": null,
+            "MacAddress": "",
+            "NetworkID": ""
+          }
+        }
+      },
+      "Ports": [],
+      "RepoDigests": [
+        "alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+      ],
+      "State": "created",
+      "Status": "Created"
+    },
+    {
+      "Command": "sleep 3600",
+      "Created": 1796916459,
+      "Env": {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "HostConfig": {
+        "NetworkMode": "agentpre-fixture-net"
+      },
+      "Id": "cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891",
+      "Image": "alpine:latest",
+      "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+      "Labels": {},
+      "Mounts": [],
+      "Names": [
+        "/agentpre-fixture-static"
+      ],
+      "NetworkSettings": {
+        "Networks": {
+          "agentpre-fixture-net": {
+            "Aliases": null,
+            "DNSNames": null,
+            "DriverOpts": null,
+            "EndpointID": "d0d491c2fb6bf84ef4c2a463b18aa780468a525851c1e0980997b12e9da568e3",
+            "Gateway": "172.31.250.1",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "GwPriority": 0,
+            "IPAMConfig": {
+              "IPv4Address": "172.31.250.10"
+            },
+            "IPAddress": "172.31.250.10",
+            "IPPrefixLen": 24,
+            "IPv6Gateway": "",
+            "Links": null,
+            "MacAddress": "ba:26:2e:74:a1:fb",
+            "NetworkID": "c6ab62a1035c5c223c064afc08474d7446ecb12ac9bb323755eed301a779d459"
+          },
+          "agentpre-fixture-net6": {
+            "Aliases": null,
+            "DNSNames": null,
+            "DriverOpts": null,
+            "EndpointID": "9494a48aefc43e896db8a2e48ec9dee01a049082b0ace152040c26536461303b",
+            "Gateway": "172.31.251.1",
+            "GlobalIPv6Address": "fd00:dead:beef::2",
+            "GlobalIPv6PrefixLen": 64,
+            "GwPriority": 0,
+            "IPAMConfig": {},
+            "IPAddress": "172.31.251.2",
+            "IPPrefixLen": 24,
+            "IPv6Gateway": "fd00:dead:beef::1",
+            "Links": null,
+            "MacAddress": "9e:a7:7d:08:fc:16",
+            "NetworkID": "9d79f41a14a1a8d5a4da09851eb05291c6c4ffc0dd6838705084068fe1afbc02"
+          }
+        }
+      },
+      "Ports": [],
+      "RepoDigests": [
+        "alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+      ],
+      "StartedAt": "2026-12-10T15:27:39.545945902Z",
+      "State": "running",
+      "Status": "Up 21 seconds"
+    },
+    {
+      "Command": "sleep 3600",
+      "Created": 1796916459,
+      "Env": {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "HostConfig": {
+        "NetworkMode": "bridge"
+      },
+      "Id": "f3ffd3b32febe75a4c01543b8f5ce3f99b1123d2b583e72d3b5d8ec1c96d180c",
+      "Image": "alpine:latest",
+      "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+      "Labels": {
+        "com.example.fixture": "ports"
+      },
+      "Mounts": [],
+      "Names": [
+        "/agentpre-fixture-ports"
+      ],
+      "NetworkSettings": {
+        "Networks": {
+          "bridge": {
+            "Aliases": null,
+            "DNSNames": null,
+            "DriverOpts": null,
+            "EndpointID": "5a81312669b6a9dba96af452d9070d2cb66b053a5195fa291b8d56355026ce33",
+            "Gateway": "172.17.0.1",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "GwPriority": 0,
+            "IPAMConfig": null,
+            "IPAddress": "172.17.0.4",
+            "IPPrefixLen": 16,
+            "IPv6Gateway": "",
+            "Links": null,
+            "MacAddress": "d6:ce:30:d1:ba:77",
+            "NetworkID": "7e63d361fccfb17c57d78e1474f1b485cc02c8bd86bdd17f00353adfe60b0581"
+          }
+        }
+      },
+      "Ports": [
+        {
+          "IP": "0.0.0.0",
+          "PrivatePort": 80,
+          "PublicPort": 48080,
+          "Type": "tcp"
+        },
+        {
+          "IP": "::",
+          "PrivatePort": 80,
+          "PublicPort": 48080,
+          "Type": "tcp"
+        },
+        {
+          "IP": "127.0.0.1",
+          "PrivatePort": 81,
+          "PublicPort": 48081,
+          "Type": "udp"
+        },
+        {
+          "PrivatePort": 9000,
+          "Type": "tcp"
+        }
+      ],
+      "RepoDigests": [
+        "alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+      ],
+      "StartedAt": "2026-12-10T15:27:39.403883029Z",
+      "State": "running",
+      "Status": "Up 21 seconds (healthy)"
+    }
+  ],
+  "timestamp": "<timestamp>",
+  "type": "response"
+}

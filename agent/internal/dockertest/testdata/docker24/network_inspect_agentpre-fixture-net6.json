@@ -1,0 +1,38 @@
+{
+    "Name": "agentpre-fixture-net6",
+    "Id": "66525d8ada6e44070c22da4f5d75b9b7c0f6eefe41a2e5a992489ca747fb86cc",
+    "Created": "2026-12-10T15:27:39.79694673Z",
+    "Scope": "local",
+    "Driver": "bridge",
+    "EnableIPv6": true,
+    "IPAM": {
+        "Driver": "default",
+        "Options": {},
+        "Config": [
+            {
+                "Subnet": "172.31.251.0/24"
+            },
+            {
+                "Subnet": "fd00:dead:beef::/64"
+            }
+        ]
+    },
+    "Internal": false,
+    "Attachable": false,
+    "Ingress": false,
+    "ConfigFrom": {
+        "Network": ""
+    },
+    "ConfigOnly": false,
+    "Containers": {
+        "921f8fda0e8f6f58eb23ae56936411913c50669a2eb072a6f57b90a9012f371c": {
+            "Name": "agentpre-fixture-static",
+            "EndpointID": "51b3a14d9c6d153a1ee1b1c0df0ee71c76f8ea7c16f758ad9e7c71a197d7f354",
+            "MacAddress": "02:42:ac:1f:fb:02",
+            "IPv4Address": "172.31.251.2/24",
+            "IPv6Address": "fd00:dead:beef::2/64"
+        }
+    },
+    "Options": {},
+    "Labels": {}
+}

@@ -1,0 +1,101 @@
+[
+    {
+        "Name": "bridge",
+        "Id": "7e63d361fccfb17c57d78e1474f1b485cc02c8bd86bdd17f00353adfe60b0581",
+        "Created": "2026-11-18T11:10:38.592230824-07:00",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": null,
+            "Config": [
+                {
+                    "Subnet": "172.17.0.0/16",
+                    "IPRange": "",
+                    "Gateway": "172.17.0.1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {
+            "com.docker.network.bridge.default_bridge": "true",
+            "com.docker.network.bridge.enable_icc": "true",
+            "com.docker.network.bridge.enable_ip_masquerade": "true",
+            "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0",
+            "com.docker.network.bridge.name": "docker0",
+            "com.docker.network.driver.mtu": "1500"
+        },
+        "Labels": {}
+    },
+    {
+        "Name": "agentpre-fixture-net6",
+        "Id": "9d79f41a14a1a8d5a4da09851eb05291c6c4ffc0dd6838705084068fe1afbc02",
+        "Created": "2026-12-10T08:27:39.298558423-07:00",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": true,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [
+                {
+                    "Subnet": "172.31.251.0/24",
+                    "IPRange": "",
+                    "Gateway": "172.31.251.1"
+                },
+                {
+                    "Subnet": "fd00:dead:beef::/64",
+                    "IPRange": "",
+                    "Gateway": "fd00:dead:beef::1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {},
+        "Labels": {}
+    },
+    {
+        "Name": "agentpre-fixture-net",
+        "Id": "c6ab62a1035c5c223c064afc08474d7446ecb12ac9bb323755eed301a779d459",
+        "Created": "2026-12-10T08:27:39.26969725-07:00",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [
+                {
+                    "Subnet": "172.31.250.0/24",
+                    "IPRange": "",
+                    "Gateway": "172.31.250.1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {},
+        "Labels": {}
+    }
+]

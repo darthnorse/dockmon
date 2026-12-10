@@ -1,0 +1,155 @@
+[
+    {
+        "Id": "338866eb0fbe4f92b9f53cd7dd917c8e1ceec98a50174221c23f07432b57d15a",
+        "Names": [
+            "/agentpre-fixture-created"
+        ],
+        "Image": "alpine:latest",
+        "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+        "Command": "true",
+        "Created": 1796916460,
+        "Ports": [],
+        "Labels": {},
+        "State": "created",
+        "Status": "Created",
+        "HostConfig": {
+            "NetworkMode": "default"
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "NetworkID": "",
+                    "EndpointID": "",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "",
+                    "DriverOpts": null
+                }
+            }
+        },
+        "Mounts": []
+    },
+    {
+        "Id": "921f8fda0e8f6f58eb23ae56936411913c50669a2eb072a6f57b90a9012f371c",
+        "Names": [
+            "/agentpre-fixture-static"
+        ],
+        "Image": "alpine:latest",
+        "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+        "Command": "sleep 3600",
+        "Created": 1796916460,
+        "Ports": [],
+        "Labels": {},
+        "State": "running",
+        "Status": "Up 25 seconds",
+        "HostConfig": {
+            "NetworkMode": "agentpre-fixture-net"
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "agentpre-fixture-net": {
+                    "IPAMConfig": {
+                        "IPv4Address": "172.31.250.10"
+                    },
+                    "Links": null,
+                    "Aliases": null,
+                    "NetworkID": "41356ae4e84671a363dfcf00f0232d8fe8dc29b76b65bb7bbb9a5df9bc1c40dc",
+                    "EndpointID": "197b0ebe3ea6a77ae6d59ac0a045ab1c068d03745c525418d68550481fd0e90b",
+                    "Gateway": "172.31.250.1",
+                    "IPAddress": "172.31.250.10",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "02:42:ac:1f:fa:0a",
+                    "DriverOpts": null
+                },
+                "agentpre-fixture-net6": {
+                    "IPAMConfig": {},
+                    "Links": null,
+                    "Aliases": null,
+                    "NetworkID": "66525d8ada6e44070c22da4f5d75b9b7c0f6eefe41a2e5a992489ca747fb86cc",
+                    "EndpointID": "51b3a14d9c6d153a1ee1b1c0df0ee71c76f8ea7c16f758ad9e7c71a197d7f354",
+                    "Gateway": "172.31.251.1",
+                    "IPAddress": "172.31.251.2",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "fd00:dead:beef::1",
+                    "GlobalIPv6Address": "fd00:dead:beef::2",
+                    "GlobalIPv6PrefixLen": 64,
+                    "MacAddress": "02:42:ac:1f:fb:02",
+                    "DriverOpts": null
+                }
+            }
+        },
+        "Mounts": []
+    },
+    {
+        "Id": "e5eb462c5b75dac8b31cf90e366ba5e274dd0a0ab0667f4aa5be9757b5536598",
+        "Names": [
+            "/agentpre-fixture-ports"
+        ],
+        "Image": "alpine:latest",
+        "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
+        "Command": "sleep 3600",
+        "Created": 1796916459,
+        "Ports": [
+            {
+                "IP": "127.0.0.1",
+                "PrivatePort": 81,
+                "PublicPort": 48081,
+                "Type": "udp"
+            },
+            {
+                "PrivatePort": 9000,
+                "Type": "tcp"
+            },
+            {
+                "IP": "0.0.0.0",
+                "PrivatePort": 80,
+                "PublicPort": 48080,
+                "Type": "tcp"
+            },
+            {
+                "IP": "::",
+                "PrivatePort": 80,
+                "PublicPort": 48080,
+                "Type": "tcp"
+            }
+        ],
+        "Labels": {
+            "com.example.fixture": "ports"
+        },
+        "State": "running",
+        "Status": "Up 25 seconds (healthy)",
+        "HostConfig": {
+            "NetworkMode": "default"
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "NetworkID": "9c6117ab839b0b0234a29e1cb85b0e9d005c2ea67d3164ad7ef034a56790632b",
+                    "EndpointID": "b2b3fc8f3d3e5bf404c8609450230958f2aaa01d09ae1b80875cc9b123b74428",
+                    "Gateway": "172.18.0.1",
+                    "IPAddress": "172.18.0.2",
+                    "IPPrefixLen": 16,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "02:42:ac:12:00:02",
+                    "DriverOpts": null
+                }
+            }
+        },
+        "Mounts": []
+    }
+]

@@ -1,0 +1,43 @@
+{
+    "Name": "bridge",
+    "Id": "9c6117ab839b0b0234a29e1cb85b0e9d005c2ea67d3164ad7ef034a56790632b",
+    "Created": "2026-12-10T15:27:25.920332395Z",
+    "Scope": "local",
+    "Driver": "bridge",
+    "EnableIPv6": false,
+    "IPAM": {
+        "Driver": "default",
+        "Options": null,
+        "Config": [
+            {
+                "Subnet": "172.18.0.0/16",
+                "Gateway": "172.18.0.1"
+            }
+        ]
+    },
+    "Internal": false,
+    "Attachable": false,
+    "Ingress": false,
+    "ConfigFrom": {
+        "Network": ""
+    },
+    "ConfigOnly": false,
+    "Containers": {
+        "e5eb462c5b75dac8b31cf90e366ba5e274dd0a0ab0667f4aa5be9757b5536598": {
+            "Name": "agentpre-fixture-ports",
+            "EndpointID": "b2b3fc8f3d3e5bf404c8609450230958f2aaa01d09ae1b80875cc9b123b74428",
+            "MacAddress": "02:42:ac:12:00:02",
+            "IPv4Address": "172.18.0.2/16",
+            "IPv6Address": ""
+        }
+    },
+    "Options": {
+        "com.docker.network.bridge.default_bridge": "true",
+        "com.docker.network.bridge.enable_icc": "true",
+        "com.docker.network.bridge.enable_ip_masquerade": "true",
+        "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0",
+        "com.docker.network.bridge.name": "docker0",
+        "com.docker.network.driver.mtu": "1500"
+    },
+    "Labels": {}
+}

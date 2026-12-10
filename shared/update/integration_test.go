@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,16 +26,24 @@ import (
 // Test Helpers
 // =============================================================================
 
+var logAPIVersionOnce sync.Once
+
+// getDockerClient fails rather than skips: a skipped integration run against a broken daemon looks green.
 func getDockerClient(t *testing.T) *client.Client {
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
-		t.Skipf("Docker not available: %v", err)
+		t.Fatalf("Docker client: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := cli.Ping(ctx); err != nil {
-		t.Skipf("Docker not available: %v", err)
+	ping, err := cli.Ping(ctx)
+	if err != nil {
+		t.Fatalf("Docker ping: %v", err)
 	}
+	cli.NegotiateAPIVersionPing(ping)
+	logAPIVersionOnce.Do(func() {
+		fmt.Fprintf(os.Stderr, "integration: Docker API client %s, daemon %s\n", cli.ClientVersion(), ping.APIVersion)
+	})
 	return cli
 }
 

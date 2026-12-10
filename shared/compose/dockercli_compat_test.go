@@ -242,3 +242,23 @@ func TestCreateComposeService_RemoteHost(t *testing.T) {
 	// Verify remote host was configured
 	assert.Contains(t, cli.Client().DaemonHost(), "192.168.1.50:2376")
 }
+
+func TestCreateComposeService_KeepsAmbientCredentialHelpers(t *testing.T) {
+	writeDockerConfig(t, `{"credsStore":"desktop","credHelpers":{"registry.example:5000":"ecr-login"}}`)
+	svc := newTestService()
+
+	_, cli, _, err := svc.createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		RegistryCredentials: []RegistryCredential{
+			{RegistryURL: "registry.example:5000", Username: "u", Password: "p"},
+		},
+	})
+	require.NoError(t, err)
+	defer cli.Client().Close()
+
+	configFile := cli.ConfigFile()
+	assert.Empty(t, configFile.CredentialsStore)
+	assert.Equal(t, map[string]string{"registry.example:5000": "ecr-login"}, configFile.CredentialHelpers)
+	assert.Equal(t, "u", configFile.AuthConfigs["registry.example:5000"].Username)
+}

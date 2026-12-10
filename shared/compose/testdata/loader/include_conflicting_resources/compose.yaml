@@ -1,0 +1,6 @@
+include:
+  - ./a.yaml
+  - ./b.yaml
+services:
+  root:
+    image: alpine:3.20

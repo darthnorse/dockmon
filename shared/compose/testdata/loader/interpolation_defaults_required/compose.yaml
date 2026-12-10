@@ -1,0 +1,13 @@
+services:
+  app:
+    image: "alpine:${TAG:-3.20}"
+    environment:
+      COLON_DEFAULT_UNSET: "${UNSET_VAR:-fallback}"
+      COLON_DEFAULT_EMPTY: "${EMPTY_VAR:-fallback}"
+      DASH_DEFAULT_EMPTY: "${EMPTY_VAR-fallback}"
+      DASH_DEFAULT_UNSET: "${UNSET_VAR-fallback}"
+      REQUIRED_SET: "${REQ_VAR:?REQ_VAR must be set}"
+      ALT_SET: "${REQ_VAR:+alternate}"
+      ALT_UNSET: "${UNSET_VAR:+alternate}"
+      NESTED_DEFAULT: "${UNSET_VAR:-${REQ_VAR}}"
+      ESCAPED: "$${NOT_INTERPOLATED}"

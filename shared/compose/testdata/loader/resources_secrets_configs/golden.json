@@ -1,0 +1,52 @@
+{
+  "name": "resources_secrets_configs",
+  "working_dir": "<STACKS>/resources_secrets_configs",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "networks": {
+        "back": {},
+        "front": {
+          "aliases": [
+            "app-alias"
+          ]
+        }
+      }
+    }
+  },
+  "networks": {
+    "back": {
+      "name": "shared_backend",
+      "ipam": {},
+      "external": true
+    },
+    "front": {
+      "name": "resources_secrets_configs_front",
+      "driver": "bridge",
+      "ipam": {
+        "config": [
+          {
+            "subnet": "172.30.0.0/24"
+          }
+        ]
+      }
+    }
+  },
+  "secrets": {
+    "db_pass": {
+      "name": "resources_secrets_configs_db_pass",
+      "file": "<STACKS>/resources_secrets_configs/secrets/db_pass.txt"
+    }
+  },
+  "configs": {
+    "app_conf": {
+      "name": "resources_secrets_configs_app_conf",
+      "file": "<STACKS>/resources_secrets_configs/app.conf"
+    },
+    "inline_conf": {
+      "name": "resources_secrets_configs_inline_conf",
+      "content": "value=shared_backend"
+    }
+  }
+}

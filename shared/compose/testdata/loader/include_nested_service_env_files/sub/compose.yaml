@@ -1,0 +1,14 @@
+include:
+  - path: ./nested/compose.yaml
+services:
+  sub:
+    image: "alpine:${SUB_TAG}"
+    env_file: ./svc.env
+    environment:
+      SUB_INTERP: "${SUB_VAR}"
+      SUB_SEES_ROOT: "${ROOT_VAR:-unset-in-sub}"
+    volumes:
+      - ./subdata:/data
+networks:
+  subnet:
+    driver: bridge

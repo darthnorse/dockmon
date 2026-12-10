@@ -1,0 +1,47 @@
+{
+  "name": "multiple_env_files",
+  "working_dir": "<STACKS>/multiple_env_files",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "env_files": [
+        "<STACKS>/multiple_env_files/base.env",
+        "<STACKS>/multiple_env_files/override.env",
+        {
+          "path": "<STACKS>/multiple_env_files/optional-missing.env",
+          "required": false
+        }
+      ],
+      "environment": {
+        "BASE_ONLY": "base",
+        "FROM_COMPOSE": "root",
+        "INTERP": "root-interp",
+        "LAYERED": "override",
+        "OVERRIDE_ONLY": "override",
+        "SHARED": "compose-wins"
+      },
+      "networks": {
+        "default": null
+      }
+    },
+    "db": {
+      "image": "postgres:16",
+      "env_files": [
+        "<STACKS>/multiple_env_files/.db.env"
+      ],
+      "environment": {
+        "POSTGRES_DB": "app",
+        "POSTGRES_PASSWORD": "secret"
+      },
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "multiple_env_files_default",
+      "ipam": {}
+    }
+  }
+}

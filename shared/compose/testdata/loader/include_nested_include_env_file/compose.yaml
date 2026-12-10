@@ -1,0 +1,9 @@
+include:
+  - path: ./sub/compose.yaml
+    env_file: ./sub/sub.env
+services:
+  root:
+    image: alpine:3.20
+    environment:
+      ROOT_SEES: "${ROOT_VAR}"
+      ROOT_SEES_SUB: "${SUB_VAR:-unset-in-root}"

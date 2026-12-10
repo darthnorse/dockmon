@@ -1,0 +1,14 @@
+services:
+  web:
+    image: "nginx:${TAG}"
+    environment:
+      PLAIN: "${PLAIN}"
+      QUOTED: "${QUOTED}"
+      SINGLE: "${SINGLE}"
+      SPACED: "${SPACED}"
+      WITH_EQUALS: "${WITH_EQUALS}"
+      EXPORTED_REF: "${EXPORTED}"
+      PASSTHROUGH:
+      UNSET_REF: "${NOT_DEFINED_ANYWHERE}"
+    ports:
+      - "${PORT}:80"

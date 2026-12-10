@@ -1,0 +1,29 @@
+services:
+  app:
+    image: alpine:3.20
+    networks:
+      front:
+        aliases: [app-alias]
+      back: {}
+    secrets:
+      - db_pass
+    configs:
+      - source: app_conf
+        target: /etc/app.conf
+networks:
+  front:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  back:
+    external: true
+    name: "${BACK_NET}"
+secrets:
+  db_pass:
+    file: ./secrets/db_pass.txt
+configs:
+  app_conf:
+    file: ./app.conf
+  inline_conf:
+    content: "value=${BACK_NET}"

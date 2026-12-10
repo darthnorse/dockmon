@@ -1,0 +1,26 @@
+{
+  "name": "env_file_empty_key",
+  "working_dir": "<STACKS>/env_file_empty_key",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "env_files": [
+        "<STACKS>/env_file_empty_key/app.env"
+      ],
+      "environment": {
+        "": "orphan-value",
+        "AFTER": "also-kept",
+        "GOOD": "kept"
+      },
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "env_file_empty_key_default",
+      "ipam": {}
+    }
+  }
+}

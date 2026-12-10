@@ -1,0 +1,24 @@
+{
+  "name": "profiles_none_active",
+  "working_dir": "<STACKS>/profiles_none_active",
+  "services": {
+    "always": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "disabled_services": [
+    "cache",
+    "debug",
+    "worker"
+  ],
+  "networks": {
+    "default": {
+      "name": "profiles_none_active_default",
+      "ipam": {}
+    }
+  }
+}

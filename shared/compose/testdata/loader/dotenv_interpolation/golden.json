@@ -1,0 +1,36 @@
+{
+  "name": "dotenv_interpolation",
+  "working_dir": "<STACKS>/dotenv_interpolation",
+  "services": {
+    "web": {
+      "image": "nginx:1.27",
+      "environment": {
+        "EXPORTED_REF": "",
+        "PASSTHROUGH": "from-dotenv",
+        "PLAIN": "hello",
+        "QUOTED": "\"quoted value\"",
+        "SINGLE": "'single quoted'",
+        "SPACED": "",
+        "UNSET_REF": "",
+        "WITH_EQUALS": "a=b=c"
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 80,
+          "published": "8080",
+          "protocol": "tcp"
+        }
+      ],
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "dotenv_interpolation_default",
+      "ipam": {}
+    }
+  }
+}

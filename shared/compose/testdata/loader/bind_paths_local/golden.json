@@ -1,0 +1,52 @@
+{
+  "name": "bind_paths_local",
+  "working_dir": "<STACKS>/bind_paths_local",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "<STACKS>/bind_paths_local/data",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "<STACKS>/sibling/shared",
+          "target": "/shared"
+        },
+        {
+          "type": "bind",
+          "source": "/etc/ssl/certs",
+          "target": "/certs",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "namedvol",
+          "target": "/named"
+        },
+        {
+          "type": "bind",
+          "source": "<STACKS>/bind_paths_local/long-form",
+          "target": "/long"
+        }
+      ],
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "bind_paths_local_default",
+      "ipam": {}
+    }
+  },
+  "volumes": {
+    "namedvol": {
+      "name": "bind_paths_local_namedvol"
+    }
+  }
+}

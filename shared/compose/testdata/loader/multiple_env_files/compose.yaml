@@ -1,0 +1,14 @@
+services:
+  app:
+    image: alpine:3.20
+    env_file:
+      - ./base.env
+      - ./override.env
+      - path: ./optional-missing.env
+        required: false
+    environment:
+      FROM_COMPOSE: "${ROOT_VAR}"
+      SHARED: compose-wins
+  db:
+    image: postgres:16
+    env_file: .db.env

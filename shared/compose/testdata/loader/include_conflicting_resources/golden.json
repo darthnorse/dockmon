@@ -1,0 +1,3 @@
+{
+  "error": "failed to load compose project: volumes.sharedvol conflicts with imported resource"
+}

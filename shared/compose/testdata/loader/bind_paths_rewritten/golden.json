@@ -1,0 +1,52 @@
+{
+  "name": "bind_paths_rewritten",
+  "working_dir": "/host/stacks/bind_paths_rewritten",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "mounts": [
+        {
+          "type": "bind",
+          "source": "/host/stacks/bind_paths_rewritten/data",
+          "target": "/data"
+        },
+        {
+          "type": "bind",
+          "source": "/host/stacks/sibling/shared",
+          "target": "/shared"
+        },
+        {
+          "type": "bind",
+          "source": "/etc/ssl/certs",
+          "target": "/certs",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "namedvol",
+          "target": "/named"
+        },
+        {
+          "type": "bind",
+          "source": "/host/stacks/bind_paths_rewritten/long-form",
+          "target": "/long"
+        }
+      ],
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "bind_paths_rewritten_default",
+      "ipam": {}
+    }
+  },
+  "volumes": {
+    "namedvol": {
+      "name": "bind_paths_rewritten_namedvol"
+    }
+  }
+}

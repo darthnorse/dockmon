@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// The SDK swap changes both values (plan item 9); everything else here must hold unchanged.
+// The SDK swap changes both values; everything else here must hold unchanged.
 const (
 	sdkFallbackAPIVersion = "1.24"
 	sdkDefaultAPIVersion  = "1.51"

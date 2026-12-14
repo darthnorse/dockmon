@@ -1124,6 +1124,7 @@ func (c *WebSocketClient) streamEvents(ctx context.Context) {
 		opened := time.Now()
 		received, err := c.consumeEvents(ctx, reopen)
 		if err == nil {
+			c.log.Info("Event streaming stopped")
 			return
 		}
 		if received || time.Since(opened) >= eventsRetryMaxBackoff {
@@ -1134,22 +1135,20 @@ func (c *WebSocketClient) streamEvents(ctx context.Context) {
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			c.log.Info("Event streaming: context cancelled")
-			return
 		case <-c.stopChan:
-			timer.Stop()
-			c.log.Info("Event streaming: stop signal received")
-			return
 		case <-timer.C:
+			backoff = min(backoff*2, eventsRetryMaxBackoff)
+			continue
 		}
-		backoff = min(backoff*2, eventsRetryMaxBackoff)
+		timer.Stop()
+		c.log.Info("Event streaming stopped")
+		return
 	}
 }
 
 // consumeEvents forwards one Docker event stream. It returns a nil error on cancel or stop, and
-// the stream's error when Docker ends it. On a reopen, running containers get stats collectors
-// again: any started while the stream was down produced no start event.
+// the stream's error when Docker ends it. A reopen resyncs stats collectors with the running
+// containers: start and stop events were missed while the stream was down.
 func (c *WebSocketClient) consumeEvents(ctx context.Context, reopen bool) (received bool, err error) {
 	// Events stream from "now"; drop any cached state that may have
 	// gone stale while no stream was open.
@@ -1158,7 +1157,7 @@ func (c *WebSocketClient) consumeEvents(ctx context.Context, reopen bool) (recei
 	eventChan, errChan := c.docker.WatchEvents(ctx)
 
 	if reopen {
-		if err := c.statsHandler.StartStatsCollection(ctx); err != nil {
+		if err := c.statsHandler.SyncStatsCollection(ctx); err != nil {
 			c.log.WithError(err).Warn("Failed to resync stats collection after reopening the event stream")
 		}
 	}
@@ -1166,12 +1165,13 @@ func (c *WebSocketClient) consumeEvents(ctx context.Context, reopen bool) (recei
 	for {
 		select {
 		case <-ctx.Done():
-			c.log.Info("Event streaming: context cancelled")
 			return received, nil
 		case <-c.stopChan:
-			c.log.Info("Event streaming: stop signal received")
 			return received, nil
 		case err := <-errChan:
+			if ctx.Err() != nil {
+				return received, nil
+			}
 			if err == nil {
 				err = errors.New("event stream closed")
 			}

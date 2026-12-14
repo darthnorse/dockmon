@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -459,13 +461,24 @@ func (s *Service) rewriteBindMountPaths(project *types.Project, containerWorking
 func loadEnvFile(path string) ([]string, error) {
 	vars, err := dotenv.GetEnvFromFile(map[string]string{}, []string{path})
 	if err != nil {
-		return nil, err
+		return nil, redactDotenvError(err)
 	}
 	envVars := make([]string, 0, len(vars))
 	for k, v := range vars {
 		envVars = append(envVars, k+"="+v)
 	}
 	return envVars, nil
+}
+
+var dotenvErrorLine = regexp.MustCompile(`line \d+`)
+
+// redactDotenvError keeps only the line number: dotenv errors quote the offending value, which may
+// be a secret, and deploy errors are shown to users who may not view .env contents.
+func redactDotenvError(err error) error {
+	if line := dotenvErrorLine.FindString(err.Error()); line != "" {
+		return fmt.Errorf("invalid syntax on %s (check quotes and ${...} references)", line)
+	}
+	return errors.New("the file could not be read or parsed")
 }
 
 // applyComposeLabels sets the required CustomLabels for compose to track containers

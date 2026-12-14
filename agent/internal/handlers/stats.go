@@ -122,30 +122,54 @@ func waitWithJitter(ctx context.Context, d time.Duration) bool {
 
 // StartStatsCollection begins stats collection for all running containers
 func (h *StatsHandler) StartStatsCollection(ctx context.Context) error {
-	// List all containers
+	_, err := h.startRunning(ctx)
+	return err
+}
+
+// SyncStatsCollection starts collectors for running containers and stops those whose container is
+// no longer running. Container events must not be handled concurrently: a container started after
+// the list would lose the collector its start event registered.
+func (h *StatsHandler) SyncStatsCollection(ctx context.Context) error {
+	running, err := h.startRunning(ctx)
+	if err != nil {
+		return err
+	}
+
+	h.streamsMu.Lock()
+	defer h.streamsMu.Unlock()
+	for containerID, stream := range h.streams {
+		if !running[containerID] {
+			stream.cancel()
+			delete(h.streams, containerID)
+			h.log.Infof("Stopped stats collection for container %s: no longer running", safeShortID(containerID))
+		}
+	}
+	return nil
+}
+
+func (h *StatsHandler) startRunning(ctx context.Context) (map[string]bool, error) {
 	containers, err := h.dockerClient.ListContainers(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to list containers: %w", err)
+		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	h.log.Infof("Starting stats collection for %d containers", len(containers))
 
-	// Start stats stream for each running container
+	running := make(map[string]bool, len(containers))
 	for _, c := range containers {
 		if c.State != "running" {
 			continue
 		}
+		running[c.ID] = true
 		name := ""
 		if len(c.Names) > 0 {
 			name = c.Names[0]
 		}
 		if err := h.StartContainerStats(ctx, c.ID, name); err != nil {
 			h.log.Errorf("Failed to start stats for container %s: %v", safeShortID(c.ID), err)
-			// Continue with other containers
 		}
 	}
-
-	return nil
+	return running, nil
 }
 
 // StartContainerStats starts stats collection for a specific container

@@ -203,13 +203,21 @@ func (sm *StreamManager) StartStream(ctx context.Context, containerID, container
 
 // StopStream stops the stats stream for a container
 func (sm *StreamManager) StopStream(containerID, hostID string) {
-	// Create composite key to support containers with duplicate IDs on different hosts
+	sm.removeStream(context.Background(), containerID, hostID)
+	log.Printf("Stopped stats stream for container %s", truncateID(containerID, 12))
+}
+
+// removeStream cancels and forgets a stream and its cached stats, unless ctx (the stream's own,
+// when it ends itself) is cancelled: then it was already stopped and the key may be a new stream's.
+func (sm *StreamManager) removeStream(ctx context.Context, containerID, hostID string) {
 	compositeKey := fmt.Sprintf("%s:%s", hostID, containerID)
 
 	sm.streamsMu.Lock()
 	defer sm.streamsMu.Unlock()
-	cancel, exists := sm.streams[compositeKey]
-	if exists {
+	if ctx.Err() != nil {
+		return
+	}
+	if cancel, exists := sm.streams[compositeKey]; exists {
 		cancel()
 		delete(sm.streams, compositeKey)
 	}
@@ -218,10 +226,7 @@ func (sm *StreamManager) StopStream(containerID, hostID string) {
 	defer sm.containersMu.Unlock()
 	delete(sm.containers, compositeKey)
 
-	// Remove from cache
 	sm.cache.RemoveContainerStats(containerID, hostID)
-
-	log.Printf("Stopped stats stream for container %s", truncateID(containerID, 12))
 }
 
 // streamStats maintains a persistent stats stream for a single container
@@ -262,7 +267,7 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		stats, err := cli.ContainerStats(ctx, containerID, true) // stream=true
 		if client.IsErrNotFound(err) {
 			log.Printf("Stats stream for %s ended: container no longer exists", truncateID(containerID, 12))
-			sm.forgetEndedStream(ctx, containerID, hostID)
+			sm.removeStream(ctx, containerID, hostID)
 			return
 		}
 		if err != nil {
@@ -308,28 +313,6 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 			return
 		}
 	}
-}
-
-// forgetEndedStream drops a stream whose container is gone, as StopStream would. A cancelled ctx
-// means StopStream or StopAllStreams already removed it, and the key may now belong to a new stream.
-func (sm *StreamManager) forgetEndedStream(ctx context.Context, containerID, hostID string) {
-	compositeKey := fmt.Sprintf("%s:%s", hostID, containerID)
-
-	sm.streamsMu.Lock()
-	defer sm.streamsMu.Unlock()
-	if ctx.Err() != nil {
-		return
-	}
-	if cancel, exists := sm.streams[compositeKey]; exists {
-		cancel()
-		delete(sm.streams, compositeKey)
-	}
-
-	sm.containersMu.Lock()
-	defer sm.containersMu.Unlock()
-	delete(sm.containers, compositeKey)
-
-	sm.cache.RemoveContainerStats(containerID, hostID)
 }
 
 // sleepCtx waits for d and reports false if ctx ended first.

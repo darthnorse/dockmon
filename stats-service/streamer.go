@@ -251,16 +251,25 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		if !ok {
 			hostName := sm.getHostName(hostID)
 			log.Printf("No Docker client for host %s (%s) (container %s), retrying in %v", hostName, truncateID(hostID, 8), truncateID(containerID, 12), backoff)
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
 
 		// Open stats stream
 		stats, err := cli.ContainerStats(ctx, containerID, true) // stream=true
+		if client.IsErrNotFound(err) {
+			log.Printf("Stats stream for %s ended: container no longer exists", truncateID(containerID, 12))
+			sm.forgetEndedStream(ctx, containerID, hostID)
+			return
+		}
 		if err != nil {
 			log.Printf("Error opening stats stream for %s: %v (retrying in %v)", truncateID(containerID, 12), err, backoff)
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
@@ -295,7 +304,43 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		}
 
 		// Brief pause before reconnecting
-		time.Sleep(time.Second)
+		if !sleepCtx(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+// forgetEndedStream drops a stream whose container is gone, as StopStream would. A cancelled ctx
+// means StopStream or StopAllStreams already removed it, and the key may now belong to a new stream.
+func (sm *StreamManager) forgetEndedStream(ctx context.Context, containerID, hostID string) {
+	compositeKey := fmt.Sprintf("%s:%s", hostID, containerID)
+
+	sm.streamsMu.Lock()
+	defer sm.streamsMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	if cancel, exists := sm.streams[compositeKey]; exists {
+		cancel()
+		delete(sm.streams, compositeKey)
+	}
+
+	sm.containersMu.Lock()
+	defer sm.containersMu.Unlock()
+	delete(sm.containers, compositeKey)
+
+	sm.cache.RemoveContainerStats(containerID, hostID)
+}
+
+// sleepCtx waits for d and reports false if ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 

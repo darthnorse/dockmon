@@ -216,7 +216,9 @@ func (em *EventManager) streamEvents(stream *eventStream) {
 			case err := <-errChan:
 				if err != nil {
 					log.Printf("Event stream error for host %s (%s): %v (retrying in %v)", hostName, truncateID(stream.hostID, 8), err, backoff)
-					time.Sleep(backoff)
+					if !sleepCtx(stream.ctx, backoff) {
+						return
+					}
 					// Increase backoff exponentially up to max
 					backoff = min(backoff*2, maxBackoff)
 					// Mark that we need to reconnect (will reset backoff on successful event)

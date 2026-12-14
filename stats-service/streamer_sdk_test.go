@@ -183,7 +183,7 @@ func TestStatsStream_ReconnectsAtMostOncePerSecondAfterEOF(t *testing.T) {
 	}
 }
 
-func TestStatsStream_NotFoundIsRetriedWithExponentialBackoff(t *testing.T) {
+func TestStatsStream_NotFoundEndsTheStream(t *testing.T) {
 	t.Parallel()
 	d := newFakeDockerDaemon(t, func(d *fakeDockerDaemon) {
 		d.stats = func(w http.ResponseWriter, r *http.Request, call int, done <-chan struct{}) {
@@ -191,15 +191,56 @@ func TestStatsStream_NotFoundIsRetriedWithExponentialBackoff(t *testing.T) {
 		}
 	})
 	hostID := "host-stats-404"
-	_, cache := startStatsStream(t, d, hostID)
+	sm, cache := startStatsStream(t, d, hostID)
 
-	reqs := d.waitForRequests(t, "/stats", 3, 6*time.Second)
-	gaps := requestGaps(reqs[:3])
-	t.Logf("404 retry gaps: %v", gaps)
-	if gaps[0] < 900*time.Millisecond || gaps[1] < 1800*time.Millisecond {
-		t.Fatalf("404 retry gaps = %v, want >= ~1s then >= ~2s", gaps)
-	}
+	d.waitForRequests(t, "/stats", 1, 3*time.Second)
+	awaitCondition(t, 2*time.Second, func() bool { return sm.GetStreamCount() == 0 }, "the stream to be forgotten after a 404")
+	d.assertQuiet(t, "/stats", 1, 2500*time.Millisecond)
 	if _, ok := cachedCPU(cache, hostID); ok {
 		t.Fatal("404 produced a cached sample")
 	}
+
+	if err := sm.StartStream(context.Background(), fakeStatsContainerID, "web", hostID); err != nil {
+		t.Fatalf("StartStream after 404: %v", err)
+	}
+	d.waitForRequests(t, "/stats", 2, 3*time.Second)
+}
+
+func TestStatsStream_NotFoundAfterEOFEndsTheStream(t *testing.T) {
+	t.Parallel()
+	d := newFakeDockerDaemon(t, func(d *fakeDockerDaemon) {
+		d.stats = func(w http.ResponseWriter, r *http.Request, call int, done <-chan struct{}) {
+			if call > 1 {
+				writeDockerError(w, http.StatusNotFound, "No such container: "+fakeStatsContainerID)
+				return
+			}
+			enc, flush := startJSONStream(w)
+			_ = enc.Encode(statsSampleWire(0, 1_000_000_000, 0, 10_000_000_000, 4))
+			flush()
+		}
+	})
+	hostID := "host-stats-eof-404"
+	sm, cache := startStatsStream(t, d, hostID)
+
+	d.waitForRequests(t, "/stats", 2, 4*time.Second)
+	awaitCondition(t, 2*time.Second, func() bool { return sm.GetStreamCount() == 0 }, "the stream to be forgotten after a 404")
+	if _, ok := cachedCPU(cache, hostID); ok {
+		t.Fatal("stats of a removed container stayed cached")
+	}
+	d.assertQuiet(t, "/stats", 2, 2500*time.Millisecond)
+}
+
+func TestStatsStream_StopDuringBackoffDoesNotReconnect(t *testing.T) {
+	t.Parallel()
+	d := newFakeDockerDaemon(t, func(d *fakeDockerDaemon) {
+		d.stats = func(w http.ResponseWriter, r *http.Request, call int, done <-chan struct{}) {
+			writeDockerError(w, http.StatusInternalServerError, "daemon unavailable")
+		}
+	})
+	hostID := "host-stats-stop-backoff"
+	sm, _ := startStatsStream(t, d, hostID)
+
+	d.waitForRequests(t, "/stats", 1, 3*time.Second)
+	sm.StopStream(fakeStatsContainerID, hostID)
+	d.assertQuiet(t, "/stats", 1, 2500*time.Millisecond)
 }

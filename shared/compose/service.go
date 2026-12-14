@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/compose-spec/compose-go/v2/types"
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
@@ -357,19 +358,16 @@ func (s *Service) loadProject(ctx context.Context, composeFile, projectName stri
 		cli.WithProfiles(profiles),
 	}
 
-	// Load .env file manually and pass via WithEnv for reliable interpolation
-	// This bypasses compose-go's WithDotEnv which can have issues with file loading
 	if _, err := os.Stat(envFile); err == nil {
 		s.logInfo("Loading .env file for compose", logrus.Fields{"path": envFile})
 
 		envVars, loadErr := loadEnvFile(envFile)
 		if loadErr != nil {
-			s.logWarn("Failed to parse .env file", logrus.Fields{"error": loadErr.Error()})
-		} else {
-			s.logInfo("Loaded env vars from .env", logrus.Fields{"count": len(envVars)})
-			if len(envVars) > 0 {
-				opts = append(opts, cli.WithEnv(envVars))
-			}
+			return nil, fmt.Errorf("failed to parse .env file: %w", loadErr)
+		}
+		s.logInfo("Loaded env vars from .env", logrus.Fields{"count": len(envVars)})
+		if len(envVars) > 0 {
+			opts = append(opts, cli.WithEnv(envVars))
 		}
 	} else {
 		s.logDebug("No .env file found", logrus.Fields{"path": envFile})
@@ -456,34 +454,18 @@ func (s *Service) rewriteBindMountPaths(project *types.Project, containerWorking
 	}
 }
 
-// loadEnvFile reads a .env file and returns KEY=VALUE strings for compose interpolation
+// loadEnvFile parses a .env file with docker compose's rules (quotes, export, spacing, ${VAR}
+// expansion) and returns KEY=VALUE strings for interpolation. The host environment is not consulted.
 func loadEnvFile(path string) ([]string, error) {
-	content, err := os.ReadFile(path)
+	vars, err := dotenv.GetEnvFromFile(map[string]string{}, []string{path})
 	if err != nil {
 		return nil, err
 	}
-
-	var envVars []string
-	scanner := bufio.NewScanner(strings.NewReader(string(content)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		// Must have KEY=VALUE format
-		idx := strings.Index(line, "=")
-		if idx <= 0 {
-			continue
-		}
-
-		// Add the full KEY=VALUE string
-		envVars = append(envVars, line)
+	envVars := make([]string, 0, len(vars))
+	for k, v := range vars {
+		envVars = append(envVars, k+"="+v)
 	}
-
-	return envVars, scanner.Err()
+	return envVars, nil
 }
 
 // applyComposeLabels sets the required CustomLabels for compose to track containers

@@ -5,12 +5,13 @@
     "web": {
       "image": "nginx:1.27",
       "environment": {
-        "EXPORTED_REF": "",
+        "EXPORTED_REF": "yes",
+        "NESTED_REF": "1.27-nested",
         "PASSTHROUGH": "from-dotenv",
         "PLAIN": "hello",
-        "QUOTED": "\"quoted value\"",
-        "SINGLE": "'single quoted'",
-        "SPACED": "",
+        "QUOTED": "quoted value",
+        "SINGLE": "single quoted",
+        "SPACED": "padded",
         "UNSET_REF": "",
         "WITH_EQUALS": "a=b=c"
       },

@@ -8,6 +8,7 @@ services:
       SPACED: "${SPACED}"
       WITH_EQUALS: "${WITH_EQUALS}"
       EXPORTED_REF: "${EXPORTED}"
+      NESTED_REF: "${NESTED}"
       PASSTHROUGH:
       UNSET_REF: "${NOT_DEFINED_ANYWHERE}"
     ports:

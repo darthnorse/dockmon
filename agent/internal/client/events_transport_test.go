@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,26 +121,86 @@ func (s *backendSink) drain(t *testing.T, n int) []forwardedEvent {
 	return out
 }
 
-func TestEventsConsumer_ForwardsContainerEventsThenReturnsOnEOF(t *testing.T) {
+// eventsCalls serves call n (1-based) of GET /events with handlers[n-1], and every later call with
+// the last handler, recording when each call arrived.
+type eventsCalls struct {
+	mu       sync.Mutex
+	at       []time.Time
+	handlers []http.HandlerFunc
+}
+
+func (e *eventsCalls) serve(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	e.at = append(e.at, time.Now())
+	h := e.handlers[min(len(e.at), len(e.handlers))-1]
+	e.mu.Unlock()
+	h(w, r)
+}
+
+func (e *eventsCalls) wait(t *testing.T, n int, timeout time.Duration) []time.Time {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		e.mu.Lock()
+		got := slices.Clone(e.at)
+		e.mu.Unlock()
+		if len(got) >= n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got %d /events calls within %v, want %d", len(got), timeout, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (e *eventsCalls) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.at)
+}
+
+func streamLines(lines ...[]byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		for _, l := range lines {
+			_, _ = w.Write(append(l, '\n'))
+		}
+		w.(http.Flusher).Flush()
+	}
+}
+
+func streamLinesThenIdle(lines ...[]byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		streamLines(lines...)(w, r)
+		<-r.Context().Done()
+	}
+}
+
+func eventsUnavailable(w http.ResponseWriter, r *http.Request) {
+	dockertest.WriteError(w, http.StatusInternalServerError, "events unavailable")
+}
+
+func (h *eventsHarness) runCancellable(t *testing.T) context.CancelFunc {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.run(ctx)
+	return cancel
+}
+
+func TestEventsConsumer_ForwardsContainerEvents(t *testing.T) {
 	for _, e := range dockertest.Engines {
 		t.Run(e.Dir, func(t *testing.T) {
 			containerLines, want := loadEvents(t, e, "events_stream.jsonl")
 			networkLines, _ := loadEvents(t, e, "events_network.jsonl")
 			body := append([][]byte{networkLines[0]}, containerLines...)
 
-			h := newEventsHarness(t, e, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusOK)
-				for _, l := range body {
-					_, _ = w.Write(append(l, '\n'))
-					w.(http.Flusher).Flush()
-				}
-			})
-			h.run(context.Background())
+			h := newEventsHarness(t, e, streamLinesThenIdle(body...))
+			cancel := h.runCancellable(t)
 
 			got := h.sink.drain(t, len(want))
-			h.waitReturn(t, "EOF")
-
 			for i, ev := range got {
 				w := want[i]
 				if ev.Type != "event" || ev.Command != "container_event" {
@@ -157,7 +220,7 @@ func TestEventsConsumer_ForwardsContainerEventsThenReturnsOnEOF(t *testing.T) {
 
 			reqs := h.daemon.RequestsTo(http.MethodGet, "/events")
 			if len(reqs) != 1 {
-				t.Errorf("events requests = %d; today the consumer does not reopen the stream", len(reqs))
+				t.Errorf("events requests = %d, want 1 while the stream stays open", len(reqs))
 			}
 			if reqs[0].Query != "" {
 				t.Errorf("events query = %q, want none", reqs[0].Query)
@@ -173,13 +236,40 @@ func TestEventsConsumer_ForwardsContainerEventsThenReturnsOnEOF(t *testing.T) {
 			if got, ok := h.c.docker.LookupStartedAt(want[0].ActorID); !ok || got != wantStarted {
 				t.Errorf("startedAt cache = %q (%v), want %q from timeNano", got, ok, wantStarted)
 			}
+
+			cancel()
+			h.waitReturn(t, "context cancel")
 		})
 	}
 }
 
-func TestEventsConsumer_DaemonDisconnectMidStream(t *testing.T) {
+func TestEventsConsumer_ReopensAfterEOF(t *testing.T) {
 	lines, want := loadEvents(t, dockertest.Docker29, "events_stream.jsonl")
-	h := newEventsHarness(t, dockertest.Docker29, func(w http.ResponseWriter, r *http.Request) {
+	calls := &eventsCalls{handlers: []http.HandlerFunc{streamLines(lines[0]), streamLinesThenIdle(lines[1])}}
+	h := newEventsHarness(t, dockertest.Docker29, calls.serve)
+	cancel := h.runCancellable(t)
+
+	got := h.sink.drain(t, 2)
+	for i, ev := range got {
+		if ev.Payload.Action != want[i].Action {
+			t.Errorf("event %d action %q, want %q", i, ev.Payload.Action, want[i].Action)
+		}
+	}
+	at := calls.wait(t, 2, 3*time.Second)
+	if gap := at[1].Sub(at[0]); gap < 900*time.Millisecond {
+		t.Errorf("reopened after %v, want >= ~1s backoff", gap)
+	}
+	if reqs := h.daemon.RequestsTo(http.MethodGet, "/events"); reqs[1].Query != "" {
+		t.Errorf("reopened events query = %q, want none", reqs[1].Query)
+	}
+
+	cancel()
+	h.waitReturn(t, "context cancel")
+}
+
+func TestEventsConsumer_ReopensAfterDaemonDisconnectMidStream(t *testing.T) {
+	lines, want := loadEvents(t, dockertest.Docker29, "events_stream.jsonl")
+	drop := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		for _, l := range lines[:2] {
@@ -191,54 +281,103 @@ func TestEventsConsumer_DaemonDisconnectMidStream(t *testing.T) {
 		if err == nil {
 			conn.Close()
 		}
-	})
-	h.run(context.Background())
+	}
+	calls := &eventsCalls{handlers: []http.HandlerFunc{drop, streamLinesThenIdle(lines[2])}}
+	h := newEventsHarness(t, dockertest.Docker29, calls.serve)
+	cancel := h.runCancellable(t)
 
-	got := h.sink.drain(t, 2)
-	h.waitReturn(t, "the daemon dropped the connection")
+	got := h.sink.drain(t, 3)
 	for i, ev := range got {
 		if ev.Payload.Action != want[i].Action {
 			t.Errorf("event %d action %q, want %q", i, ev.Payload.Action, want[i].Action)
 		}
 	}
-	if n := len(h.daemon.RequestsTo(http.MethodGet, "/events")); n != 1 {
-		t.Errorf("events requests = %d; today there is no reconnect", n)
+	if n := calls.count(); n != 2 {
+		t.Errorf("events requests = %d, want 2", n)
+	}
+
+	cancel()
+	h.waitReturn(t, "context cancel")
+}
+
+func TestEventsConsumer_OpenFailureRetriesWithExponentialBackoff(t *testing.T) {
+	calls := &eventsCalls{handlers: []http.HandlerFunc{eventsUnavailable}}
+	h := newEventsHarness(t, dockertest.Docker29, calls.serve)
+	cancel := h.runCancellable(t)
+
+	at := calls.wait(t, 3, 5*time.Second)
+	if g1, g2 := at[1].Sub(at[0]), at[2].Sub(at[1]); g1 < 900*time.Millisecond || g2 < 1800*time.Millisecond {
+		t.Errorf("retry gaps = %v, %v, want >= ~1s then >= ~2s", g1, g2)
+	}
+	h.sink.drain(t, 0)
+
+	cancel()
+	h.waitReturn(t, "cancel during backoff")
+}
+
+func TestEventsConsumer_StopDuringBackoffDoesNotReopen(t *testing.T) {
+	calls := &eventsCalls{handlers: []http.HandlerFunc{eventsUnavailable}}
+	h := newEventsHarness(t, dockertest.Docker29, calls.serve)
+	h.runCancellable(t)
+
+	calls.wait(t, 1, 3*time.Second)
+	time.Sleep(100 * time.Millisecond)
+	close(h.c.stopChan)
+	select {
+	case <-h.finished:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("streamEvents did not return promptly on stop during backoff")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if n := calls.count(); n != 1 {
+		t.Errorf("events requests = %d after stop, want 1", n)
 	}
 }
 
-func TestEventsConsumer_ErrorStatusOnOpen(t *testing.T) {
-	h := newEventsHarness(t, dockertest.Docker29, func(w http.ResponseWriter, r *http.Request) {
-		dockertest.WriteError(w, http.StatusInternalServerError, "events unavailable")
+func TestEventsConsumer_ReopenRestartsStatsForRunningContainers(t *testing.T) {
+	e := dockertest.Docker29
+	calls := &eventsCalls{handlers: []http.HandlerFunc{streamLines(), streamLinesThenIdle()}}
+	h := newEventsHarness(t, e, calls.serve)
+	h.daemon.Handle("GET /containers/json", func(w http.ResponseWriter, r *http.Request) {
+		dockertest.WriteJSON(w, http.StatusOK, dockertest.Fixture(t, e.Dir, "containers_list.json"))
 	})
-	h.run(context.Background())
-	h.waitReturn(t, "a 500 on open")
-	h.sink.drain(t, 0)
-	if n := len(h.daemon.RequestsTo(http.MethodGet, "/events")); n != 1 {
-		t.Errorf("events requests = %d; today there is no retry", n)
+	h.runCancellable(t)
+
+	at := calls.wait(t, 2, 3*time.Second)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var statsAfterReopen int
+		for _, r := range h.daemon.Requests() {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/stats") {
+				statsAfterReopen++
+			}
+		}
+		if statsAfterReopen >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stats requests after the reopen at %v = %d, want one per running container (2)", at[1], statsAfterReopen)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := len(h.daemon.RequestsTo(http.MethodGet, "/containers/json")); n != 1 {
+		t.Errorf("container list requests = %d, want 1 (on the reopen only)", n)
 	}
 }
 
 func TestEventsConsumer_CancelAndStopWhileIdle(t *testing.T) {
-	idle := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}
+	idle := streamLinesThenIdle()
 
 	t.Run("context cancel", func(t *testing.T) {
 		h := newEventsHarness(t, dockertest.Docker29, idle)
-		ctx, cancel := context.WithCancel(context.Background())
-		h.run(ctx)
+		cancel := h.runCancellable(t)
 		time.Sleep(50 * time.Millisecond)
 		cancel()
 		h.waitReturn(t, "context cancel")
 	})
 	t.Run("stop signal", func(t *testing.T) {
 		h := newEventsHarness(t, dockertest.Docker29, idle)
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		h.run(ctx)
+		h.runCancellable(t)
 		time.Sleep(50 * time.Millisecond)
 		close(h.c.stopChan)
 		h.waitReturn(t, "stop signal")

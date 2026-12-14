@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/protocol"
 	"github.com/darthnorse/dockmon-agent/pkg/types"
 	"github.com/darthnorse/dockmon-shared/hostdisk"
+	"github.com/docker/docker/api/types/events"
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 )
@@ -1107,77 +1109,125 @@ func (c *WebSocketClient) handleContainerOperation(ctx context.Context, msg *typ
 	}
 }
 
-// streamEvents streams Docker events to DockMon
+const (
+	eventsRetryInitialBackoff = time.Second
+	eventsRetryMaxBackoff     = 30 * time.Second
+)
+
+// streamEvents streams Docker events to DockMon, reopening the Docker stream with backoff when it
+// ends (dockerd restart, dropped connection) until ctx is cancelled or the client stops.
 func (c *WebSocketClient) streamEvents(ctx context.Context) {
 	c.log.Info("Starting event streaming")
 
+	backoff := eventsRetryInitialBackoff
+	for reopen := false; ; reopen = true {
+		opened := time.Now()
+		received, err := c.consumeEvents(ctx, reopen)
+		if err == nil {
+			return
+		}
+		if received || time.Since(opened) >= eventsRetryMaxBackoff {
+			backoff = eventsRetryInitialBackoff
+		}
+		c.log.WithError(err).Warnf("Docker event stream ended, reopening in %v", backoff)
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			c.log.Info("Event streaming: context cancelled")
+			return
+		case <-c.stopChan:
+			timer.Stop()
+			c.log.Info("Event streaming: stop signal received")
+			return
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, eventsRetryMaxBackoff)
+	}
+}
+
+// consumeEvents forwards one Docker event stream. It returns a nil error on cancel or stop, and
+// the stream's error when Docker ends it. On a reopen, running containers get stats collectors
+// again: any started while the stream was down produced no start event.
+func (c *WebSocketClient) consumeEvents(ctx context.Context, reopen bool) (received bool, err error) {
 	// Events stream from "now"; drop any cached state that may have
-	// gone stale during the disconnect window.
+	// gone stale while no stream was open.
 	c.docker.ResetStartedAtCache()
 
 	eventChan, errChan := c.docker.WatchEvents(ctx)
+
+	if reopen {
+		if err := c.statsHandler.StartStatsCollection(ctx); err != nil {
+			c.log.WithError(err).Warn("Failed to resync stats collection after reopening the event stream")
+		}
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			c.log.Info("Event streaming: context cancelled")
-			return
+			return received, nil
 		case <-c.stopChan:
 			c.log.Info("Event streaming: stop signal received")
-			return
+			return received, nil
 		case err := <-errChan:
-			c.log.WithError(err).Error("Event stream error")
-			return
+			if err == nil {
+				err = errors.New("event stream closed")
+			}
+			return received, err
 		case event := <-eventChan:
-			// Filter for container events
-			if event.Type != "container" {
-				continue
-			}
-
-			// Convert to our event type
-			action := string(event.Action) // Convert typed Action to string
-			containerEvent := types.ContainerEvent{
-				ContainerID:   event.Actor.ID,
-				ContainerName: event.Actor.Attributes["name"],
-				Image:         event.Actor.Attributes["image"],
-				Action:        action,
-				Timestamp:     time.Unix(event.Time, 0),
-				Attributes:    event.Actor.Attributes,
-			}
-
-			switch action {
-			case "start", "restart":
-				// Docker emits "restart" standalone in some scenarios.
-				var startedAt string
-				if event.TimeNano != 0 {
-					startedAt = time.Unix(0, event.TimeNano).UTC().Format(time.RFC3339Nano)
-				} else if event.Time != 0 {
-					startedAt = time.Unix(event.Time, 0).UTC().Format(time.RFC3339Nano)
-				} else {
-					c.log.WithField("container", event.Actor.ID).Debug("Container event has no timestamp; cache not updated")
-				}
-				c.docker.RecordStartedAt(event.Actor.ID, startedAt)
-
-				if err := c.statsHandler.StartContainerStats(ctx, event.Actor.ID, event.Actor.Attributes["name"]); err != nil {
-					shortID := event.Actor.ID
-					if len(shortID) > 12 {
-						shortID = shortID[:12]
-					}
-					c.log.WithError(err).Warnf("Failed to start stats for container %s", shortID)
-				}
-			case "die", "stop", "kill":
-				// Cache retained: last-started is still useful while stopped.
-				c.statsHandler.StopContainerStats(event.Actor.ID)
-			case "destroy":
-				c.docker.EvictContainerCache(event.Actor.ID)
-			}
-
-			// Send event
-			eventMsg := protocol.NewEvent("container_event", containerEvent)
-			if err := c.sendMessage(eventMsg); err != nil {
-				c.log.WithError(err).Warn("Failed to send event")
-			}
+			received = true
+			c.handleDockerEvent(ctx, event)
 		}
+	}
+}
+
+func (c *WebSocketClient) handleDockerEvent(ctx context.Context, event events.Message) {
+	if event.Type != "container" {
+		return
+	}
+
+	action := string(event.Action)
+	containerEvent := types.ContainerEvent{
+		ContainerID:   event.Actor.ID,
+		ContainerName: event.Actor.Attributes["name"],
+		Image:         event.Actor.Attributes["image"],
+		Action:        action,
+		Timestamp:     time.Unix(event.Time, 0),
+		Attributes:    event.Actor.Attributes,
+	}
+
+	switch action {
+	case "start", "restart":
+		// Docker emits "restart" standalone in some scenarios.
+		var startedAt string
+		if event.TimeNano != 0 {
+			startedAt = time.Unix(0, event.TimeNano).UTC().Format(time.RFC3339Nano)
+		} else if event.Time != 0 {
+			startedAt = time.Unix(event.Time, 0).UTC().Format(time.RFC3339Nano)
+		} else {
+			c.log.WithField("container", event.Actor.ID).Debug("Container event has no timestamp; cache not updated")
+		}
+		c.docker.RecordStartedAt(event.Actor.ID, startedAt)
+
+		if err := c.statsHandler.StartContainerStats(ctx, event.Actor.ID, event.Actor.Attributes["name"]); err != nil {
+			shortID := event.Actor.ID
+			if len(shortID) > 12 {
+				shortID = shortID[:12]
+			}
+			c.log.WithError(err).Warnf("Failed to start stats for container %s", shortID)
+		}
+	case "die", "stop", "kill":
+		// Cache retained: last-started is still useful while stopped.
+		c.statsHandler.StopContainerStats(event.Actor.ID)
+	case "destroy":
+		c.docker.EvictContainerCache(event.Actor.ID)
+	}
+
+	eventMsg := protocol.NewEvent("container_event", containerEvent)
+	if err := c.sendMessage(eventMsg); err != nil {
+		c.log.WithError(err).Warn("Failed to send event")
 	}
 }
 

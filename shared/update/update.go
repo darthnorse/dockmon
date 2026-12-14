@@ -120,16 +120,12 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	primaryAtCreate := extractedConfig.PrimaryAttach == PrimaryAttachAtCreate ||
 		(extractedConfig.PrimaryAttach == PrimaryAttachByAPI && u.options.SupportsNetworkingConfig)
-	var createNetworkConfig *network.NetworkingConfig
-	if primaryAtCreate {
-		createNetworkConfig = extractedConfig.NetworkingConfig
-	}
 
 	newContainerResp, err := u.cli.ContainerCreate(
 		ctx,
 		extractedConfig.Config,
 		extractedConfig.HostConfig,
-		createNetworkConfig,
+		createNetworkingConfig(extractedConfig, primaryAtCreate, u.cli.ClientVersion()),
 		nil,
 		containerName,
 	)

@@ -78,15 +78,8 @@ func TestLifecycle_ExplicitMACOnUpdate(t *testing.T) {
 		t.Fatalf("update failed: %s", run.result.Error)
 	}
 
-	got, _ := env.endpointMAC("mac", lan)
-	if env.legacyAPI() {
-		if got != mac {
-			t.Errorf("API %s: want MAC %s kept, got %s", env.cli.ClientVersion(), mac, got)
-		}
-	} else if got == mac {
-		// Today's defect: Config.MacAddress is cleared by the SDK and buildEndpointConfig does not copy
-		// the endpoint MAC. Flip this assertion when the MAC is preserved on API >= 1.44.
-		t.Errorf("API %s: explicit MAC %s now survives the update; today it is lost", env.cli.ClientVersion(), mac)
+	if got, _ := env.endpointMAC("mac", lan); got != mac {
+		t.Errorf("API %s: want MAC %s kept, got %s", env.cli.ClientVersion(), mac, got)
 	}
 	env.assertNoLeftovers("mac")
 }

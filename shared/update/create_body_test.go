@@ -295,7 +295,7 @@ func TestCreateBody_MalformedAddressesPassThroughVerbatim(t *testing.T) {
 	}
 }
 
-func TestCreateBody_ConfiguredMACIsSentTopLevelOnlyBelowAPI144(t *testing.T) {
+func TestCreateBody_ConfiguredMACIsSentTopLevelBelowAPI144AndOnTheEndpointFrom144(t *testing.T) {
 	const mac = "02:42:dc:00:00:5a"
 	for _, api := range createBodyAPIVersions {
 		t.Run(api, func(t *testing.T) {
@@ -304,10 +304,11 @@ func TestCreateBody_ConfiguredMACIsSentTopLevelOnlyBelowAPI144(t *testing.T) {
 
 			if versions.LessThan(api, "1.44") {
 				assertJSONField(t, d.createBody, mac, "MacAddress")
+				assertJSONField(t, d.createBody, "", "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
 			} else {
 				assertJSONFieldAbsent(t, d.createBody, "MacAddress")
+				assertJSONField(t, d.createBody, mac, "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
 			}
-			assertJSONField(t, d.createBody, "", "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
 		})
 	}
 }

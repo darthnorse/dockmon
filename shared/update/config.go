@@ -10,6 +10,7 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/versions"
 	"github.com/docker/docker/client"
 	"github.com/sirupsen/logrus"
 )
@@ -295,6 +296,41 @@ func extractNetworkConfig(
 		return nil, additionalNetworks, PrimaryAttachByAPI
 	}
 	return primaryNetConfig, additionalNetworks, attach
+}
+
+// createNetworkingConfig returns the endpoints to send at create. From API 1.44 the SDK drops
+// Config.MacAddress, so a configured MAC moves to the endpoint of the network NetworkMode names,
+// which is where the daemon applied it. Below 1.44 an endpoint MAC is rejected by the SDK.
+func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPIVersion string) *network.NetworkingConfig {
+	var sent *network.NetworkingConfig
+	if primaryAtCreate {
+		sent = ec.NetworkingConfig
+	}
+	mac := ec.Config.MacAddress
+	mode := string(ec.HostConfig.NetworkMode)
+	if mac == "" || versions.LessThan(clientAPIVersion, "1.44") ||
+		mode == "" || mode == "host" || mode == "none" || strings.HasPrefix(mode, "container:") {
+		return sent
+	}
+
+	endpoints := make(map[string]*network.EndpointSettings, 1)
+	if sent != nil {
+		maps.Copy(endpoints, sent.EndpointsConfig)
+	}
+	target := mode
+	if ec.PrimaryAttach == PrimaryAttachAtCreate && sent != nil {
+		// Its single endpoint is the NetworkMode network, keyed by name while mode may hold the ID.
+		for name := range sent.EndpointsConfig {
+			target = name
+		}
+	}
+	endpoint := network.EndpointSettings{}
+	if existing := endpoints[target]; existing != nil {
+		endpoint = *existing
+	}
+	endpoint.MacAddress = mac
+	endpoints[target] = &endpoint
+	return &network.NetworkingConfig{EndpointsConfig: endpoints}
 }
 
 // onDefaultBridge reports whether NetworkMode is the default bridge and the container is still

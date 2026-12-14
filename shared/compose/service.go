@@ -470,13 +470,15 @@ func loadEnvFile(path string) ([]string, error) {
 	return envVars, nil
 }
 
-var dotenvErrorLine = regexp.MustCompile(`line \d+`)
+var dotenvErrorLine = regexp.MustCompile(`^line \d+`)
 
 // redactDotenvError keeps only the line number: dotenv errors quote the offending value, which may
 // be a secret, and deploy errors are shown to users who may not view .env contents.
 func redactDotenvError(err error) error {
-	if line := dotenvErrorLine.FindString(err.Error()); line != "" {
-		return fmt.Errorf("invalid syntax on %s (check quotes and ${...} references)", line)
+	if inner := errors.Unwrap(err); inner != nil {
+		if line := dotenvErrorLine.FindString(inner.Error()); line != "" {
+			return fmt.Errorf("invalid syntax on %s (check quotes and ${...} references)", line)
+		}
 	}
 	return errors.New("the file could not be read or parsed")
 }

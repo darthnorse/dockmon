@@ -127,22 +127,25 @@ func (h *StatsHandler) StartStatsCollection(ctx context.Context) error {
 }
 
 // SyncStatsCollection starts collectors for running containers and stops those whose container is
-// no longer running. Container events must not be handled concurrently: a container started after
-// the list would lose the collector its start event registered.
+// neither running nor paused (no event restarts a collector on unpause). Container events must not
+// be handled concurrently: a container started after the list would lose its new collector.
 func (h *StatsHandler) SyncStatsCollection(ctx context.Context) error {
-	running, err := h.startRunning(ctx)
+	live, err := h.startRunning(ctx)
 	if err != nil {
 		return err
 	}
 
-	h.streamsMu.Lock()
-	defer h.streamsMu.Unlock()
-	for containerID, stream := range h.streams {
-		if !running[containerID] {
-			stream.cancel()
-			delete(h.streams, containerID)
-			h.log.Infof("Stopped stats collection for container %s: no longer running", safeShortID(containerID))
+	h.streamsMu.RLock()
+	var stale []string
+	for containerID := range h.streams {
+		if !live[containerID] {
+			stale = append(stale, containerID)
 		}
+	}
+	h.streamsMu.RUnlock()
+
+	for _, containerID := range stale {
+		h.StopContainerStats(containerID)
 	}
 	return nil
 }
@@ -155,12 +158,15 @@ func (h *StatsHandler) startRunning(ctx context.Context) (map[string]bool, error
 
 	h.log.Infof("Starting stats collection for %d containers", len(containers))
 
-	running := make(map[string]bool, len(containers))
+	live := make(map[string]bool, len(containers))
 	for _, c := range containers {
+		if c.State == "paused" {
+			live[c.ID] = true
+		}
 		if c.State != "running" {
 			continue
 		}
-		running[c.ID] = true
+		live[c.ID] = true
 		name := ""
 		if len(c.Names) > 0 {
 			name = c.Names[0]
@@ -169,7 +175,7 @@ func (h *StatsHandler) startRunning(ctx context.Context) (map[string]bool, error
 			h.log.Errorf("Failed to start stats for container %s: %v", safeShortID(c.ID), err)
 		}
 	}
-	return running, nil
+	return live, nil
 }
 
 // StartContainerStats starts stats collection for a specific container

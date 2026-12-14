@@ -1124,7 +1124,6 @@ func (c *WebSocketClient) streamEvents(ctx context.Context) {
 		opened := time.Now()
 		received, err := c.consumeEvents(ctx, reopen)
 		if err == nil {
-			c.log.Info("Event streaming stopped")
 			return
 		}
 		if received || time.Since(opened) >= eventsRetryMaxBackoff {
@@ -1135,14 +1134,14 @@ func (c *WebSocketClient) streamEvents(ctx context.Context) {
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
+			return
 		case <-c.stopChan:
+			timer.Stop()
+			return
 		case <-timer.C:
-			backoff = min(backoff*2, eventsRetryMaxBackoff)
-			continue
 		}
-		timer.Stop()
-		c.log.Info("Event streaming stopped")
-		return
+		backoff = min(backoff*2, eventsRetryMaxBackoff)
 	}
 }
 

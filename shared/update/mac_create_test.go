@@ -1,17 +1,20 @@
 package update
 
 import (
+	"net"
+	"net/netip"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 const configuredMAC = "02:42:dc:00:00:5a"
 
 func extractedWithMAC(mode, mac string, primary *network.NetworkingConfig, attach PrimaryAttach) *ExtractedConfig {
 	return &ExtractedConfig{
-		Config:           &container.Config{MacAddress: mac},
+		Config:           &container.Config{},
+		MacAddress:       mustMAC(mac),
 		HostConfig:       &container.HostConfig{NetworkMode: container.NetworkMode(mode)},
 		NetworkingConfig: primary,
 		PrimaryAttach:    attach,
@@ -22,12 +25,23 @@ func endpointMAC(cfg *network.NetworkingConfig, name string) (string, bool) {
 	if cfg == nil || cfg.EndpointsConfig[name] == nil {
 		return "", false
 	}
-	return cfg.EndpointsConfig[name].MacAddress, true
+	return cfg.EndpointsConfig[name].MacAddress.String(), true
+}
+
+func mustMAC(s string) network.HardwareAddr {
+	if s == "" {
+		return nil
+	}
+	mac, err := net.ParseMAC(s)
+	if err != nil {
+		panic(err)
+	}
+	return network.HardwareAddr(mac)
 }
 
 func TestCreateNetworkingConfig_MACOnPrimaryEndpointFromAPI144(t *testing.T) {
 	primary := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "172.30.0.10"}},
+		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 	ec := extractedWithMAC("lan", configuredMAC, primary, PrimaryAttachAtCreate)
 
@@ -36,10 +50,10 @@ func TestCreateNetworkingConfig_MACOnPrimaryEndpointFromAPI144(t *testing.T) {
 	if mac, _ := endpointMAC(got, "lan"); mac != configuredMAC {
 		t.Errorf("lan endpoint MAC = %q, want %q", mac, configuredMAC)
 	}
-	if got.EndpointsConfig["lan"].IPAMConfig.IPv4Address != "172.30.0.10" {
+	if got.EndpointsConfig["lan"].IPAMConfig.IPv4Address != netip.MustParseAddr("172.30.0.10") {
 		t.Error("static IP lost from the primary endpoint")
 	}
-	if primary.EndpointsConfig["lan"].MacAddress != "" {
+	if len(primary.EndpointsConfig["lan"].MacAddress) != 0 {
 		t.Error("extracted NetworkingConfig was mutated")
 	}
 }
@@ -57,7 +71,7 @@ func TestCreateNetworkingConfig_MACOnModeNetworkWithoutStaticConfig(t *testing.T
 
 func TestCreateNetworkingConfig_MACOnBridgeKeepsOtherCreateEndpoint(t *testing.T) {
 	primary := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "172.30.0.10"}},
+		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 
 	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachByAPI), true, "1.51")
@@ -72,7 +86,7 @@ func TestCreateNetworkingConfig_MACOnBridgeKeepsOtherCreateEndpoint(t *testing.T
 
 func TestCreateNetworkingConfig_PrimaryConnectedAfterCreateIsNotSent(t *testing.T) {
 	primary := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "172.30.0.10"}},
+		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 
 	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachAfterCreate), false, "1.51")

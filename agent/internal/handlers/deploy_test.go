@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/darthnorse/dockmon-shared/compose"
-	"github.com/docker/compose/v2/pkg/api"
+	"github.com/docker/compose/v5/pkg/api"
 )
 
 func TestDeployComposeRequest(t *testing.T) {

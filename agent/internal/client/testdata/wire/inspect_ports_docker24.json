@@ -183,13 +183,11 @@
       "Networks": {
         "bridge": {
           "Aliases": null,
-          "DNSNames": null,
           "DriverOpts": null,
           "EndpointID": "b2b3fc8f3d3e5bf404c8609450230958f2aaa01d09ae1b80875cc9b123b74428",
           "Gateway": "172.18.0.1",
           "GlobalIPv6Address": "",
           "GlobalIPv6PrefixLen": 0,
-          "GwPriority": 0,
           "IPAMConfig": null,
           "IPAddress": "172.18.0.2",
           "IPPrefixLen": 16,

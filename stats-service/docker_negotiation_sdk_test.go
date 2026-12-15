@@ -8,8 +8,8 @@ import (
 
 // The SDK swap changes both values; everything else here must hold unchanged.
 const (
-	sdkFallbackAPIVersion = "1.24"
-	sdkDefaultAPIVersion  = "1.51"
+	sdkFallbackAPIVersion = "1.57"
+	sdkDefaultAPIVersion  = "1.57"
 )
 
 func TestDockerClients_APIVersionPrefixFromPing(t *testing.T) {

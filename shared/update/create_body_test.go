@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/docker/docker/api/types/versions"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -93,6 +93,20 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // runUpdateAgainstFake drives a full Update over HTTP and returns what the fake daemon received.
 func runUpdateAgainstFake(t *testing.T, apiVersion, oldInspect string) *fakeDaemon {
 	t.Helper()
+	d, result := updateAgainstFake(t, apiVersion, oldInspect)
+	if !result.Success {
+		t.Fatalf("update failed: %s", result.Error)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.createBody == nil {
+		t.Fatal("no create request reached the daemon")
+	}
+	return d
+}
+
+func updateAgainstFake(t *testing.T, apiVersion, oldInspect string) (*fakeDaemon, *UpdateResult) {
+	t.Helper()
 	d := &fakeDaemon{t: t, oldInspect: oldInspect, connects: map[string]map[string]any{}, endpoints: map[string]json.RawMessage{}}
 	server := httptest.NewServer(d)
 	t.Cleanup(server.Close)
@@ -110,15 +124,7 @@ func runUpdateAgainstFake(t *testing.T, apiVersion, oldInspect string) *fakeDaem
 		StopTimeout:   1,
 		HealthTimeout: 5,
 	})
-	if !result.Success {
-		t.Fatalf("update failed: %s", result.Error)
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.createBody == nil {
-		t.Fatal("no create request reached the daemon")
-	}
-	return d
+	return d, result
 }
 
 func inspectJSON(networkMode, portBindings, networks string) string {
@@ -271,26 +277,41 @@ func TestCreateBody_PortBindingHostIPsRoundTrip(t *testing.T) {
 	}
 }
 
-// Today addresses are opaque strings: malformed or non-canonical values from inspect reach create unchanged.
-func TestCreateBody_MalformedAddressesPassThroughVerbatim(t *testing.T) {
+// The typed API decodes addresses, so a malformed one in inspect fails the update before anything changes.
+func TestCreateBody_MalformedAddressFailsBeforeAnyChange(t *testing.T) {
+	cases := map[string][2]string{
+		"endpoint IPAM": {`{}`, `{"lan":{"IPAMConfig":{"IPv4Address":"not-an-ip"},"NetworkID":"n1"}}`},
+		"endpoint IP":   {`{}`, `{"lan":{"NetworkID":"n1","IPAddress":"garbage"}}`},
+		"host IP":       {`{"85/tcp":[{"HostIp":"bogus","HostPort":"8085"}]}`, `{"lan":{"NetworkID":"n1"}}`},
+	}
+	for name, c := range cases {
+		for _, api := range createBodyAPIVersions {
+			t.Run(name+"/"+api, func(t *testing.T) {
+				d, result := updateAgainstFake(t, api, inspectJSON("lan", c[0], c[1]))
+				if result.Success || !strings.Contains(result.Error, "failed to inspect container") {
+					t.Fatalf("want an inspect failure, got success=%v error=%q", result.Success, result.Error)
+				}
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				if d.createBody != nil {
+					t.Error("a create request reached the daemon")
+				}
+			})
+		}
+	}
+}
+
+func TestCreateBody_IPv6IsSentCanonical(t *testing.T) {
 	for _, api := range createBodyAPIVersions {
 		t.Run(api, func(t *testing.T) {
-			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{"85/tcp":[{"HostIp":"bogus","HostPort":"8085"}]}`,
-				`{"lan":{"IPAMConfig":{"IPv4Address":"not-an-ip","IPv6Address":"fd00:DEAD:0::10"},"NetworkID":"n1","IPAddress":"garbage"}}`))
+			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{}`,
+				`{"lan":{"IPAMConfig":{"IPv6Address":"fd00:DEAD:0::10"},"NetworkID":"n1"}}`))
 
 			lan, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "lan")
 			if !ok {
 				t.Fatal("primary endpoint lan not sent at create")
 			}
-			assertJSONField(t, lan, "not-an-ip", "IPAMConfig", "IPv4Address")
-			assertJSONField(t, lan, "fd00:DEAD:0::10", "IPAMConfig", "IPv6Address")
-			assertJSONField(t, lan, "", "IPAddress")
-			binding, _ := jsonField(t, d.createBody, "HostConfig", "PortBindings", "85/tcp")
-			if list, ok := binding.([]any); !ok || len(list) != 1 {
-				t.Fatalf("85/tcp bindings = %#v", binding)
-			} else {
-				assertJSONField(t, list[0], "bogus", "HostIp")
-			}
+			assertJSONField(t, lan, "fd00:dead::10", "IPAMConfig", "IPv6Address")
 		})
 	}
 }

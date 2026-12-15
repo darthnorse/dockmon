@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/darthnorse/dockmon-agent/internal/docker"
-	"github.com/docker/docker/api/types"
+	"github.com/moby/moby/api/types/container"
 )
 
 func listed(id, state string) docker.ContainerWithDigest {
-	return docker.ContainerWithDigest{Container: types.Container{ID: id, State: state, Names: []string{"/" + id}}}
+	return docker.ContainerWithDigest{Summary: container.Summary{ID: id, State: container.ContainerState(state), Names: []string{"/" + id}}}
 }
 
 func (r *retryHarness) hasStream(id string) bool {

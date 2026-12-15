@@ -8,7 +8,7 @@ import (
 
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	"github.com/darthnorse/dockmon-agent/pkg/types"
-	dockertypes "github.com/docker/docker/api/types"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -17,7 +17,7 @@ type ShellSession struct {
 	SessionID   string
 	ContainerID string
 	ExecID      string
-	Conn        dockertypes.HijackedResponse
+	Conn        client.HijackedResponse
 	ctx         context.Context
 	cancel      context.CancelFunc
 	sendEvent   func(string, interface{}) error

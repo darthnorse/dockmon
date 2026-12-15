@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/compose/v2/pkg/api"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/sirupsen/logrus"
 )
 
@@ -108,8 +108,8 @@ func WaitForHealthy(
 
 // IsContainerHealthy checks if a container is healthy
 func IsContainerHealthy(c api.ContainerSummary) bool {
-	state := strings.ToLower(c.State)
-	health := strings.ToLower(c.Health)
+	state := strings.ToLower(string(c.State))
+	health := strings.ToLower(string(c.Health))
 
 	// If container has a health check
 	if health != "" {

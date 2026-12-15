@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -67,7 +67,9 @@ func WaitForHealthy(
 			return fmt.Errorf("health check timeout after %ds", timeout)
 		}
 
-		inspect, err := cli.ContainerInspect(ctx, containerID)
+		inspectResult, err := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+
+		inspect := inspectResult.Container
 		if err != nil {
 			return fmt.Errorf("failed to inspect container: %w", err)
 		}
@@ -92,7 +94,8 @@ func WaitForHealthy(
 			select {
 			case <-time.After(3 * time.Second):
 				// Verify still running after stability wait
-				inspect2, err := cli.ContainerInspect(ctx, containerID)
+				inspect2Result, err := cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+				inspect2 := inspect2Result.Container
 				if err != nil {
 					return fmt.Errorf("failed to inspect container after stability wait: %w", err)
 				}

@@ -139,8 +139,8 @@ func TestStatsTransport_RequestQuery(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("stats requests: %d (all: %+v)", len(reqs), sd.Requests())
 	}
-	if reqs[0].Query != "stream=1" {
-		t.Errorf("query = %q, want %q", reqs[0].Query, "stream=1")
+	if reqs[0].Query != "stream=true" {
+		t.Errorf("query = %q, want %q", reqs[0].Query, "stream=true")
 	}
 	t.Logf("negotiated API version against a %s daemon: %s", dockertest.Docker29.APIVersion, reqs[0].APIVersion)
 }

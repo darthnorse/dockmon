@@ -18,8 +18,8 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/protocol"
 	"github.com/darthnorse/dockmon-agent/pkg/types"
 	"github.com/darthnorse/dockmon-shared/hostdisk"
-	"github.com/docker/docker/api/types/events"
 	"github.com/gorilla/websocket"
+	"github.com/moby/moby/api/types/events"
 	"github.com/sirupsen/logrus"
 )
 
@@ -1064,8 +1064,8 @@ func (c *WebSocketClient) handleContainerOperation(ctx context.Context, msg *typ
 		}
 
 	case "inspect":
-		var containerJSON interface{}
-		containerJSON, err = c.docker.InspectContainer(ctx, containerID)
+		var containerJSON json.RawMessage
+		containerJSON, err = c.docker.InspectContainerRaw(ctx, containerID)
 		if err == nil {
 			response["success"] = true
 			response["container"] = containerJSON

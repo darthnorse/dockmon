@@ -167,6 +167,7 @@
           "Type": "udp"
         },
         {
+          "IP": "",
           "PrivatePort": 9000,
           "Type": "tcp"
         },

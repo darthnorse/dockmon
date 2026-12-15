@@ -1,3 +1,27 @@
 {
-  "error": "failed to load compose project: networks.net conflicts with imported resource"
+  "name": "include_conflicting_network_only",
+  "working_dir": "<STACKS>/include_conflicting_network_only",
+  "services": {
+    "a": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "networks": {
+        "net": null
+      }
+    },
+    "b": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "networks": {
+        "net": null
+      }
+    }
+  },
+  "networks": {
+    "net": {
+      "name": "include_conflicting_network_only_net",
+      "driver": "bridge",
+      "ipam": {}
+    }
+  }
 }

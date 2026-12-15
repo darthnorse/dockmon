@@ -68,11 +68,23 @@ func TestListNetworks_CapturedDaemons(t *testing.T) {
 	}
 }
 
-func TestListNetworks_MalformedIPAMFromDaemonPassesThrough(t *testing.T) {
+// The typed API decodes subnets, so a malformed one fails the whole listing.
+func TestListNetworks_MalformedIPAMFromDaemonFailsTheList(t *testing.T) {
 	d := dockertest.New(t, "1.52")
 	body := `[{"Name":"odd","Id":"0123456789abcdef0123","Created":"2026-01-02T03:04:05Z","Scope":"local","Driver":"bridge",
-	  "IPAM":{"Driver":"default","Config":[{"Subnet":"not-a-cidr","Gateway":"999.1.1.1","IPRange":""}]},"Containers":{}},
-	 {"Name":"nosubnet","Id":"fedcba98765432100000","Created":"2026-01-02T03:04:05Z","Scope":"local","Driver":"null",
+	  "IPAM":{"Driver":"default","Config":[{"Subnet":"not-a-cidr","Gateway":"999.1.1.1","IPRange":""}]},"Containers":{}}]`
+	d.Handle("GET /networks", func(w http.ResponseWriter, r *http.Request) {
+		dockertest.WriteJSON(w, http.StatusOK, []byte(body))
+	})
+
+	if _, err := newDaemonClient(t, d).ListNetworks(context.Background()); err == nil {
+		t.Fatal("ListNetworks succeeded on a malformed subnet")
+	}
+}
+
+func TestListNetworks_EmptyGatewayAndNoSubnet(t *testing.T) {
+	d := dockertest.New(t, "1.52")
+	body := `[{"Name":"nosubnet","Id":"fedcba98765432100000","Created":"2026-01-02T03:04:05Z","Scope":"local","Driver":"null",
 	  "IPAM":{"Driver":"default","Config":[]},"Containers":{}},
 	 {"Name":"emptygw","Id":"aaaaaaaaaaaabbbbbbbb","Created":"2026-01-02T03:04:05Z","Scope":"local","Driver":"bridge",
 	  "IPAM":{"Driver":"default","Config":[{"Subnet":"fd00:1::/64","Gateway":""}]},"Containers":{}}]`
@@ -101,7 +113,7 @@ func TestListNetworks_MalformedIPAMFromDaemonPassesThrough(t *testing.T) {
 	for _, n := range nets {
 		got[n.Name] = n.Subnet
 	}
-	want := map[string]string{"odd": "not-a-cidr", "nosubnet": "", "emptygw": "fd00:1::/64"}
+	want := map[string]string{"nosubnet": "", "emptygw": "fd00:1::/64"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("subnets: %v, want %v", got, want)
 	}
@@ -120,8 +132,6 @@ func TestCreateNetwork_RequestBody(t *testing.T) {
 		{"v6", "bridge", "fd00:beef::/64", "fd00:beef::1", false,
 			map[string]any{"Driver": "", "Config": []any{map[string]any{"Subnet": "fd00:beef::/64", "Gateway": "fd00:beef::1"}}, "Options": nil}},
 		{"no-subnet", "macvlan", "", "172.30.0.1", false, nil},
-		{"malformed-sent-verbatim", "bridge", "not-a-cidr", "also-bad", false,
-			map[string]any{"Driver": "", "Config": []any{map[string]any{"Subnet": "not-a-cidr", "Gateway": "also-bad"}}, "Options": nil}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,6 +183,16 @@ func TestCreateNetwork_RequestBody(t *testing.T) {
 	}
 }
 
+func TestCreateNetwork_MalformedSubnetIsRejectedBeforeTheDaemon(t *testing.T) {
+	d := dockertest.New(t, "1.52")
+	if _, err := newDaemonClient(t, d).CreateNetwork(context.Background(), "n", "bridge", "not-a-cidr", "also-bad", false); err == nil {
+		t.Fatal("CreateNetwork accepted a malformed subnet")
+	}
+	if reqs := d.RequestsTo(http.MethodPost, "/networks/create"); len(reqs) != 0 {
+		t.Errorf("create calls: %d", len(reqs))
+	}
+}
+
 func TestFilterDockerNetworkIPs(t *testing.T) {
 	input := []string{"172.17.0.1", "172.18.0.1", "172.31.250.5", "172.31.251.9", "192.168.1.10", "fd00:dead:beef::5", "2001:db8::1", "not-an-ip", ""}
 
@@ -192,15 +212,16 @@ func TestFilterDockerNetworkIPs(t *testing.T) {
 			t.Errorf("got %v, want %v", got, want)
 		}
 	})
-	t.Run("malformed and empty subnets are skipped", func(t *testing.T) {
+	t.Run("a malformed subnet fails the listing, so input is returned unchanged", func(t *testing.T) {
 		d := dockertest.New(t, "1.52")
 		d.Handle("GET /networks", func(w http.ResponseWriter, r *http.Request) {
 			dockertest.WriteJSON(w, http.StatusOK, []byte(`[
 			  {"Name":"a","Id":"a1","IPAM":{"Config":[{"Subnet":"garbage"},{"Subnet":""},{"Subnet":"10.0.0.0/8","Gateway":"bogus"}]}},
 			  {"Name":"b","Id":"b1","IPAM":{"Config":null}}]`))
 		})
-		got := newDaemonClient(t, d).FilterDockerNetworkIPs(context.Background(), []string{"10.1.2.3", "192.168.1.10", "junk"})
-		if !reflect.DeepEqual(got, []string{"192.168.1.10"}) {
+		input := []string{"10.1.2.3", "192.168.1.10", "junk"}
+		got := newDaemonClient(t, d).FilterDockerNetworkIPs(context.Background(), input)
+		if !reflect.DeepEqual(got, input) {
 			t.Errorf("got %v", got)
 		}
 	})

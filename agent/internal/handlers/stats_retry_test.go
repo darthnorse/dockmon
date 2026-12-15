@@ -12,7 +12,8 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/darthnorse/dockmon-agent/internal/docker"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 )
@@ -103,7 +104,7 @@ func (f *fakeStatsClient) ListContainers(ctx context.Context) ([]docker.Containe
 	return nil, nil
 }
 
-func (f *fakeStatsClient) ContainerStats(ctx context.Context, containerID string, stream bool) (container.StatsResponseReader, error) {
+func (f *fakeStatsClient) ContainerStats(ctx context.Context, containerID string, stream bool) (client.ContainerStatsResult, error) {
 	f.mu.Lock()
 	idx := f.calls
 	f.calls++
@@ -122,12 +123,12 @@ func (f *fakeStatsClient) ContainerStats(ctx context.Context, containerID string
 	if att.hangs {
 		<-ctx.Done()
 		if att.hangErr != nil {
-			return container.StatsResponseReader{}, att.hangErr
+			return client.ContainerStatsResult{}, att.hangErr
 		}
-		return container.StatsResponseReader{}, ctx.Err()
+		return client.ContainerStatsResult{}, ctx.Err()
 	}
 	if att.err != nil {
-		return container.StatsResponseReader{}, att.err
+		return client.ContainerStatsResult{}, att.err
 	}
 
 	frames := att.feed
@@ -150,7 +151,7 @@ func (f *fakeStatsClient) ContainerStats(ctx context.Context, containerID string
 	att.body = body
 	f.mu.Unlock()
 
-	return container.StatsResponseReader{Body: body, OSType: "linux"}, nil
+	return client.ContainerStatsResult{Body: body}, nil
 }
 
 func (f *fakeStatsClient) attemptCount() int {

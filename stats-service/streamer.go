@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerpkg "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 // ContainerInfo holds basic container information
@@ -62,7 +63,6 @@ func (sm *StreamManager) AddDockerHost(hostID, hostName, hostAddress, tlsCACert,
 		// Local Docker/Podman socket - use FromEnv to auto-detect
 		cli, err = client.NewClientWithOpts(
 			client.FromEnv,
-			client.WithAPIVersionNegotiation(),
 		)
 	} else {
 		// Remote Docker host - use shared package with TLS support
@@ -264,8 +264,8 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		}
 
 		// Open stats stream
-		stats, err := cli.ContainerStats(ctx, containerID, true) // stream=true
-		if client.IsErrNotFound(err) {
+		stats, err := cli.ContainerStats(ctx, containerID, client.ContainerStatsOptions{Stream: true})
+		if cerrdefs.IsNotFound(err) {
 			log.Printf("Stats stream for %s ended: container no longer exists", truncateID(containerID, 12))
 			sm.removeStream(ctx, containerID, hostID)
 			return
@@ -384,7 +384,8 @@ func (sm *StreamManager) DockerRootDir(ctx context.Context, hostID string) (stri
 	if !ok {
 		return "", fmt.Errorf("no Docker client for host %s", truncateID(hostID, 8))
 	}
-	info, err := cli.Info(ctx)
+	infoResult, err := cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return "", err
 	}

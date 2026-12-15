@@ -158,13 +158,11 @@
           "Aliases": [
             "921f8fda0e8f"
           ],
-          "DNSNames": null,
           "DriverOpts": null,
           "EndpointID": "197b0ebe3ea6a77ae6d59ac0a045ab1c068d03745c525418d68550481fd0e90b",
           "Gateway": "172.31.250.1",
           "GlobalIPv6Address": "",
           "GlobalIPv6PrefixLen": 0,
-          "GwPriority": 0,
           "IPAMConfig": {
             "IPv4Address": "172.31.250.10"
           },
@@ -179,13 +177,11 @@
           "Aliases": [
             "921f8fda0e8f"
           ],
-          "DNSNames": null,
           "DriverOpts": {},
           "EndpointID": "51b3a14d9c6d153a1ee1b1c0df0ee71c76f8ea7c16f758ad9e7c71a197d7f354",
           "Gateway": "172.31.251.1",
           "GlobalIPv6Address": "fd00:dead:beef::2",
           "GlobalIPv6PrefixLen": 64,
-          "GwPriority": 0,
           "IPAMConfig": {},
           "IPAddress": "172.31.251.2",
           "IPPrefixLen": 24,

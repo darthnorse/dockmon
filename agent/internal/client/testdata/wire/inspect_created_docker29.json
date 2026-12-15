@@ -17,7 +17,6 @@
       "Hostname": "8f9dd5f45b48",
       "Image": "alpine:latest",
       "Labels": {},
-      "OnBuild": null,
       "OpenStdin": false,
       "StdinOnce": false,
       "Tty": false,
@@ -140,18 +139,6 @@
     "Mounts": [],
     "Name": "/agentpre-fixture-created",
     "NetworkSettings": {
-      "Bridge": "",
-      "EndpointID": "",
-      "Gateway": "",
-      "GlobalIPv6Address": "",
-      "GlobalIPv6PrefixLen": 0,
-      "HairpinMode": false,
-      "IPAddress": "",
-      "IPPrefixLen": 0,
-      "IPv6Gateway": "",
-      "LinkLocalIPv6Address": "",
-      "LinkLocalIPv6PrefixLen": 0,
-      "MacAddress": "",
       "Networks": {
         "bridge": {
           "Aliases": null,
@@ -173,9 +160,7 @@
       },
       "Ports": {},
       "SandboxID": "",
-      "SandboxKey": "",
-      "SecondaryIPAddresses": null,
-      "SecondaryIPv6Addresses": null
+      "SandboxKey": ""
     },
     "Path": "true",
     "Platform": "linux",

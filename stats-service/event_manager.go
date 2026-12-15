@@ -8,9 +8,8 @@ import (
 	"time"
 
 	dockerpkg "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 )
 
 // DockerEvent represents a Docker container event
@@ -199,14 +198,15 @@ func (em *EventManager) streamEvents(stream *eventStream) {
 		}
 
 		// Listen to container events only
-		eventFilters := filters.NewArgs()
+		eventFilters := make(client.Filters)
 		eventFilters.Add("type", "container")
 
-		eventOptions := events.ListOptions{
+		eventOptions := client.EventsListOptions{
 			Filters: eventFilters,
 		}
 
-		eventsChan, errChan := stream.client.Events(stream.ctx, eventOptions)
+		result := stream.client.Events(stream.ctx, eventOptions)
+		eventsChan, errChan := result.Messages, result.Err
 
 		for {
 			select {

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var updateGolden = flag.Bool("update", false, "regenerate testdata golden files")
+var updateGolden = flag.Bool("update-golden", false, "regenerate testdata golden files")
 
 const (
 	loaderFixturesDir  = "testdata/loader"
@@ -63,7 +63,7 @@ type loaderGolden struct {
 }
 
 // TestLoadProjectGolden pins what DockMon's loadProject produces for each
-// fixture under testdata/loader. Regenerate with: go test ./compose/ -run TestLoadProjectGolden -update
+// fixture under testdata/loader. Regenerate with: go test ./compose/ -run TestLoadProjectGolden -update-golden
 func TestLoadProjectGolden(t *testing.T) {
 	entries, err := os.ReadDir(loaderFixturesDir)
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestLoadProjectGolden(t *testing.T) {
 				return
 			}
 			want, err := os.ReadFile(goldenPath)
-			require.NoError(t, err, "missing golden; run with -update")
+			require.NoError(t, err, "missing golden; run with -update-golden")
 			require.Equal(t, string(want), string(got))
 		})
 	}

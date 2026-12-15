@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -45,7 +45,8 @@ func DetectOptions(ctx context.Context, cli *client.Client, log *logrus.Logger) 
 
 // detectPodman returns true if connected to Podman instead of Docker.
 func detectPodman(ctx context.Context, cli *client.Client) (bool, error) {
-	info, err := cli.Info(ctx)
+	infoResult, err := cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return false, fmt.Errorf("failed to get Docker info: %w", err)
 	}
@@ -58,7 +59,7 @@ func detectPodman(ctx context.Context, cli *client.Client) (bool, error) {
 	}
 
 	// 2. Server version components contain "podman"
-	version, err := cli.ServerVersion(ctx)
+	version, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err == nil {
 		for _, comp := range version.Components {
 			if strings.ToLower(comp.Name) == "podman" {
@@ -103,7 +104,7 @@ func detectNetworkingConfigSupport(ctx context.Context, cli *client.Client) (boo
 
 // getAPIVersion returns the Docker API version string.
 func getAPIVersion(ctx context.Context, cli *client.Client) (string, error) {
-	version, err := cli.ServerVersion(ctx)
+	version, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to get server version: %w", err)
 	}

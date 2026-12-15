@@ -5,7 +5,9 @@
     "nested": {
       "image": "busybox:1.36",
       "env_files": [
-        "<STACKS>/include_nested_service_env_files/sub/nested/inner.env"
+        {
+          "path": "<STACKS>/include_nested_service_env_files/sub/nested/inner.env"
+        }
       ],
       "environment": {
         "NESTED_INTERP": "nested-default",
@@ -36,7 +38,9 @@
     "sub": {
       "image": "alpine:3.19",
       "env_files": [
-        "<STACKS>/include_nested_service_env_files/sub/svc.env"
+        {
+          "path": "<STACKS>/include_nested_service_env_files/sub/svc.env"
+        }
       ],
       "environment": {
         "SUB_INTERP": "from-sub-env",

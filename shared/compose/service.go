@@ -20,13 +20,13 @@ import (
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
-	"github.com/docker/compose/v2/pkg/api"
-	"github.com/docker/compose/v2/pkg/compose"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/jsonmessage"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/docker/go-connections/tlsconfig"
+	"github.com/moby/moby/api/types/jsonstream"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/jsonmessage"
 	"github.com/sirupsen/logrus"
 )
 
@@ -338,7 +338,13 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 		s.logInfo("Registry credentials configured for compose", logrus.Fields{"count": len(req.RegistryCredentials)})
 	}
 
-	composeService := compose.NewComposeService(cli)
+	composeService, err := compose.NewComposeService(cli)
+	if err != nil {
+		if tlsFiles != nil {
+			tlsFiles.Cleanup(s.log)
+		}
+		return nil, nil, nil, fmt.Errorf("failed to create compose service: %w", err)
+	}
 	return composeService, cli, tlsFiles, nil
 }
 
@@ -853,7 +859,7 @@ func (s *Service) pullSingleImage(ctx context.Context, imageName string, authMap
 	})
 
 	registryAuth := authMap[getRegistryFromImage(imageName)]
-	pullOpts := image.PullOptions{RegistryAuth: registryAuth}
+	pullOpts := client.ImagePullOptions{RegistryAuth: registryAuth}
 
 	reader, err := s.dockerClient.ImagePull(ctx, imageName, pullOpts)
 	if err != nil {
@@ -889,7 +895,7 @@ func (s *Service) streamPullProgress(ctx context.Context, reader interface{ Read
 			continue
 		}
 
-		var msg jsonmessage.JSONMessage
+		var msg jsonstream.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
@@ -926,7 +932,7 @@ func shouldBroadcast(isCompletion bool, lastBroadcast *time.Time) bool {
 }
 
 // formatPullProgressMessage formats a pull progress message and indicates if it's a completion event.
-func (s *Service) formatPullProgressMessage(msg jsonmessage.JSONMessage, imageName string) (string, bool) {
+func (s *Service) formatPullProgressMessage(msg jsonstream.Message, imageName string) (string, bool) {
 	if msg.Status == "" {
 		return "", false
 	}
@@ -950,12 +956,20 @@ func (s *Service) formatPullProgressMessage(msg jsonmessage.JSONMessage, imageNa
 	case strings.HasPrefix(status, "Pulling"):
 		return fmt.Sprintf("%s: %s", imageName, status), false
 	case strings.Contains(status, "Downloading") && msg.ID != "":
-		return fmt.Sprintf("Downloading %s: %s", idPrefix, msg.Progress), false
+		return fmt.Sprintf("Downloading %s: %s", idPrefix, progressText(msg.Progress)), false
 	case strings.Contains(status, "Extracting") && msg.ID != "":
-		return fmt.Sprintf("Extracting %s: %s", idPrefix, msg.Progress), false
+		return fmt.Sprintf("Extracting %s: %s", idPrefix, progressText(msg.Progress)), false
 	default:
 		return "", false
 	}
+}
+
+// progressText renders a layer's progress bar at the width the old SDK assumed without a terminal.
+func progressText(p *jsonstream.Progress) string {
+	if p == nil {
+		return ""
+	}
+	return jsonmessage.RenderTUIProgress(*p, 200)
 }
 
 // truncateID returns a truncated ID for display

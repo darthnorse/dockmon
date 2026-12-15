@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -18,7 +18,7 @@ func FindDependentContainers(
 	ctx context.Context,
 	cli *client.Client,
 	log *logrus.Logger,
-	parentContainer *types.ContainerJSON,
+	parentContainer *container.InspectResponse,
 	parentName string,
 	parentID string,
 ) ([]DependentContainer, error) {
@@ -32,14 +32,14 @@ func findDependents(
 	ctx context.Context,
 	cli *client.Client,
 	log *logrus.Logger,
-	parentContainer *types.ContainerJSON,
+	parentContainer *container.InspectResponse,
 	parentName string,
 	parentID string,
 ) ([]DependentContainer, []string, error) {
 	var dependents []DependentContainer
 	var uninspectable []string
 
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -50,21 +50,22 @@ func findDependents(
 			networkMode == fmt.Sprintf("container:%s", parentContainer.ID)
 	}
 
-	for _, c := range containers {
+	for _, c := range containers.Items {
 		// Skip self
 		if c.ID == parentContainer.ID {
 			continue
 		}
 
 		// Inspect to get full config including NetworkMode
-		inspect, err := cli.ContainerInspect(ctx, c.ID)
+		result, err := cli.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
 		if err != nil {
 			log.WithError(err).Warnf("Failed to inspect container %s", truncateID(c.ID))
-			if !client.IsErrNotFound(err) && dependsOn(c.HostConfig.NetworkMode) {
+			if !cerrdefs.IsNotFound(err) && dependsOn(c.HostConfig.NetworkMode) {
 				uninspectable = append(uninspectable, summaryName(c))
 			}
 			continue
 		}
+		inspect := result.Container
 
 		networkMode := string(inspect.HostConfig.NetworkMode)
 
@@ -90,7 +91,7 @@ func findDependents(
 	return dependents, uninspectable, nil
 }
 
-func summaryName(c types.Container) string {
+func summaryName(c container.Summary) string {
 	if len(c.Names) > 0 {
 		return strings.TrimPrefix(c.Names[0], "/")
 	}
@@ -98,8 +99,7 @@ func summaryName(c types.Container) string {
 }
 
 func isDependentRunning(dep DependentContainer) bool {
-	return dep.Container.ContainerJSONBase != nil &&
-		dep.Container.State != nil &&
+	return dep.Container.State != nil &&
 		dep.Container.State.Running
 }
 
@@ -138,11 +138,12 @@ func RecoverDependents(
 	providerName string,
 	stopTimeout int,
 ) []string {
-	provider, err := cli.ContainerInspect(ctx, providerID)
+	result, err := cli.ContainerInspect(ctx, providerID, client.ContainerInspectOptions{})
 	if err != nil {
 		log.WithError(err).Errorf("Cannot inspect restored provider %s, dependents not recovered", providerName)
 		return runningDependentNames(captured)
 	}
+	provider := result.Container
 
 	toRestart, notRecovered := dependentsToRestart(ctx, cli, log, captured, &provider, providerName, providerID)
 
@@ -155,7 +156,7 @@ func RecoverDependents(
 	}
 
 	for _, dep := range toRestart {
-		if err := cli.ContainerRestart(ctx, dep.Container.ID, container.StopOptions{Timeout: &stopTimeout}); err != nil {
+		if _, err := cli.ContainerRestart(ctx, dep.Container.ID, client.ContainerRestartOptions{Timeout: &stopTimeout}); err != nil {
 			log.WithError(err).Errorf("Failed to restart dependent %s after rollback", dep.Name)
 			notRecovered = append(notRecovered, dep.Name)
 			continue
@@ -170,7 +171,7 @@ func dependentsToRestart(
 	cli *client.Client,
 	log *logrus.Logger,
 	captured []DependentContainer,
-	provider *types.ContainerJSON,
+	provider *container.InspectResponse,
 	providerName string,
 	providerID string,
 ) ([]DependentContainer, []string) {
@@ -245,7 +246,7 @@ func recreateDependentContainer(
 	emptyLabels := make(map[string]string)
 
 	// Extract config from dependent container
-	extractedConfig, err := ExtractConfig(ctx, cli, log, &dep.Container, dep.Image, emptyLabels, emptyLabels, nil, isPodman)
+	extractedConfig, err := ExtractConfig(ctx, cli, log, &dep.Container, nil, dep.Image, emptyLabels, emptyLabels, nil, isPodman)
 	if err != nil {
 		return fmt.Errorf("failed to extract config: %w", err)
 	}
@@ -258,26 +259,23 @@ func recreateDependentContainer(
 	// Stop dependent container
 	log.Debugf("Stopping dependent container: %s", dep.Name)
 	stopTimeoutInt := stopTimeout
-	if err := cli.ContainerStop(ctx, dep.Container.ID, container.StopOptions{Timeout: &stopTimeoutInt}); err != nil {
+	if _, err := cli.ContainerStop(ctx, dep.Container.ID, client.ContainerStopOptions{Timeout: &stopTimeoutInt}); err != nil {
 		// Try kill if stop fails
-		cli.ContainerKill(ctx, dep.Container.ID, "SIGKILL")
+		cli.ContainerKill(ctx, dep.Container.ID, client.ContainerKillOptions{Signal: "SIGKILL"})
 	}
 
 	// Rename to temp name
 	tempName := fmt.Sprintf("%s-dockmon-temp-%d", dep.Name, time.Now().Unix())
-	if err := cli.ContainerRename(ctx, dep.Container.ID, tempName); err != nil {
+	if _, err := cli.ContainerRename(ctx, dep.Container.ID, client.ContainerRenameOptions{NewName: tempName}); err != nil {
 		return fmt.Errorf("failed to rename to temp: %w", err)
 	}
 
 	// Create new dependent container
-	newDepResp, err := cli.ContainerCreate(
-		ctx,
-		extractedConfig.Config,
-		extractedConfig.HostConfig,
-		nil, // NetworkingConfig not needed for network_mode: container:X
-		nil,
-		dep.Name,
-	)
+	newDepResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:     extractedConfig.Config,
+		HostConfig: extractedConfig.HostConfig,
+		Name:       dep.Name,
+	})
 	if err != nil {
 		restoreOldDependent(ctx, cli, dep)
 		return fmt.Errorf("failed to create new container: %w", err)
@@ -287,43 +285,43 @@ func recreateDependentContainer(
 	// Connect additional networks
 	if len(extractedConfig.AdditionalNets) > 0 {
 		for networkName, endpointConfig := range extractedConfig.AdditionalNets {
-			cli.NetworkConnect(ctx, networkName, newDepID, endpointConfig)
+			cli.NetworkConnect(ctx, networkName, client.NetworkConnectOptions{Container: newDepID, EndpointConfig: endpointConfig})
 		}
 	}
 
 	if !startAfterCreate {
-		cli.ContainerRemove(ctx, dep.Container.ID, container.RemoveOptions{Force: true})
+		cli.ContainerRemove(ctx, dep.Container.ID, client.ContainerRemoveOptions{Force: true})
 		log.Infof("Recreated dependent container %s without starting it (new ID: %s)", dep.Name, truncateID(newDepID))
 		return nil
 	}
 
 	// Start new dependent container
-	if err := cli.ContainerStart(ctx, newDepID, container.StartOptions{}); err != nil {
-		cli.ContainerRemove(ctx, newDepID, container.RemoveOptions{Force: true})
+	if _, err := cli.ContainerStart(ctx, newDepID, client.ContainerStartOptions{}); err != nil {
+		cli.ContainerRemove(ctx, newDepID, client.ContainerRemoveOptions{Force: true})
 		restoreOldDependent(ctx, cli, dep)
 		return fmt.Errorf("failed to start new container: %w", err)
 	}
 
 	// Wait a bit and verify it's running
 	time.Sleep(3 * time.Second)
-	newInspect, err := cli.ContainerInspect(ctx, newDepID)
-	if err != nil || !newInspect.State.Running {
+	newInspect, err := cli.ContainerInspect(ctx, newDepID, client.ContainerInspectOptions{})
+	if err != nil || newInspect.Container.State == nil || !newInspect.Container.State.Running {
 		stopT := 10
-		cli.ContainerStop(ctx, newDepID, container.StopOptions{Timeout: &stopT})
-		cli.ContainerRemove(ctx, newDepID, container.RemoveOptions{Force: true})
+		cli.ContainerStop(ctx, newDepID, client.ContainerStopOptions{Timeout: &stopT})
+		cli.ContainerRemove(ctx, newDepID, client.ContainerRemoveOptions{Force: true})
 		restoreOldDependent(ctx, cli, dep)
 		return fmt.Errorf("new container failed to start properly")
 	}
 
-	cli.ContainerRemove(ctx, dep.Container.ID, container.RemoveOptions{Force: true})
+	cli.ContainerRemove(ctx, dep.Container.ID, client.ContainerRemoveOptions{Force: true})
 
 	log.Infof("Successfully recreated dependent container: %s (new ID: %s)", dep.Name, truncateID(newDepID))
 	return nil
 }
 
 func restoreOldDependent(ctx context.Context, cli *client.Client, dep DependentContainer) {
-	cli.ContainerRename(ctx, dep.Container.ID, dep.Name)
+	cli.ContainerRename(ctx, dep.Container.ID, client.ContainerRenameOptions{NewName: dep.Name})
 	if isDependentRunning(dep) {
-		cli.ContainerStart(ctx, dep.Container.ID, container.StartOptions{})
+		cli.ContainerStart(ctx, dep.Container.ID, client.ContainerStartOptions{})
 	}
 }

@@ -3,17 +3,19 @@
 package update
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/versions"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 )
 
-// The old SDK drops Config.MacAddress on API >= 1.44 and only accepts an endpoint MAC from 1.44 on.
+// Below API 1.44 the create transport moves the endpoint MAC to the top-level field.
 func (e *lifecycleEnv) createWithMAC(suffix, netName, mac string, unhealthy bool) string {
 	e.t.Helper()
 	cfg := &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}}
@@ -26,21 +28,23 @@ func (e *lifecycleEnv) createWithMAC(suffix, netName, mac string, unhealthy bool
 		}
 	}
 	endpoint := &network.EndpointSettings{}
-	if mac != "" {
-		if e.legacyAPI() {
-			cfg.MacAddress = mac
-		} else {
-			endpoint.MacAddress = mac
+	endpoint.MacAddress = mustMAC(mac)
+	create := e.cli.ContainerCreate
+	if e.legacyAPI() && mac != "" {
+		create = func(ctx context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+			return createWithTopLevelMAC(ctx, e.cli, opts, mustMAC(mac))
 		}
 	}
-	resp, err := e.cli.ContainerCreate(e.ctx, cfg,
-		&container.HostConfig{NetworkMode: container.NetworkMode(netName)},
-		&network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: endpoint}},
-		nil, e.name(suffix))
+	resp, err := create(e.ctx, client.ContainerCreateOptions{
+		Config: cfg,
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(netName)},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: endpoint}},
+		Name: e.name(suffix),
+	})
 	if err != nil {
 		e.t.Fatalf("create %s: %v", suffix, err)
 	}
-	if err := e.cli.ContainerStart(e.ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := e.cli.ContainerStart(e.ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		e.t.Fatalf("start %s: %v", suffix, err)
 	}
 	return resp.ID
@@ -56,7 +60,7 @@ func (e *lifecycleEnv) endpointMAC(suffix, netName string) (mac, ip string) {
 	if endpoint == nil {
 		e.t.Fatalf("%s: not attached to %s", suffix, netName)
 	}
-	return endpoint.MacAddress, endpoint.IPAddress
+	return endpoint.MacAddress.String(), addrString(endpoint.IPAddress)
 }
 
 func testMAC(octet int) string {
@@ -117,9 +121,12 @@ func TestLifecycle_AutoAssignedMACIsNotPinned(t *testing.T) {
 		t.Fatalf("update failed: %s", run.result.Error)
 	}
 
-	after := env.inspectByName("mac")
-	if after.Config.MacAddress != "" {
-		t.Errorf("an auto-assigned MAC must not become configured, Config.MacAddress=%s", after.Config.MacAddress)
+	after, err := env.cli.ContainerInspect(env.ctx, env.inspectByName("mac").ID, client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+	if configured, err := readConfiguredMAC(env.ctx, env.cli, after); err != nil || len(configured) != 0 {
+		t.Errorf("an auto-assigned MAC must not become configured, Config.MacAddress=%s (err %v)", configured, err)
 	}
 	got, ip := env.endpointMAC("mac", lan)
 	if env.legacyAPI() {

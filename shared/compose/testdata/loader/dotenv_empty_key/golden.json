@@ -1,22 +1,3 @@
 {
-  "name": "dotenv_empty_key",
-  "working_dir": "<STACKS>/dotenv_empty_key",
-  "services": {
-    "app": {
-      "image": "alpine:3.20",
-      "environment": {
-        "AFTER": "also-kept",
-        "GOOD": "kept"
-      },
-      "networks": {
-        "default": null
-      }
-    }
-  },
-  "networks": {
-    "default": {
-      "name": "dotenv_empty_key_default",
-      "ipam": {}
-    }
-  }
+  "error": "failed to parse .env file: invalid syntax on line 2 (check quotes and ${...} references)"
 }

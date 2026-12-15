@@ -12,10 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -55,16 +54,16 @@ func newLifecycleEnv(t *testing.T) *lifecycleEnv {
 }
 
 func (e *lifecycleEnv) removeAll() {
-	containers, err := e.cli.ContainerList(e.ctx, container.ListOptions{
+	containers, err := e.cli.ContainerList(e.ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: filters.NewArgs(filters.Arg("name", e.prefix)),
+		Filters: make(client.Filters).Add("name", e.prefix),
 	})
 	if err != nil {
 		e.t.Logf("cleanup list failed: %v", err)
 		return
 	}
-	for _, c := range containers {
-		if err := e.cli.ContainerRemove(e.ctx, c.ID, container.RemoveOptions{Force: true}); err != nil {
+	for _, c := range containers.Items {
+		if _, err := e.cli.ContainerRemove(e.ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 			e.t.Logf("cleanup remove %s failed: %v", c.ID[:12], err)
 		}
 	}
@@ -96,12 +95,12 @@ func (e *lifecycleEnv) create(spec containerSpec) string {
 	if spec.networkMode != "" {
 		hostCfg.NetworkMode = container.NetworkMode(spec.networkMode)
 	}
-	resp, err := e.cli.ContainerCreate(e.ctx, cfg, hostCfg, nil, nil, e.name(spec.suffix))
+	resp, err := e.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{Config: cfg, HostConfig: hostCfg, Name: e.name(spec.suffix)})
 	if err != nil {
 		e.t.Fatalf("create %s: %v", spec.suffix, err)
 	}
 	if !spec.stopped {
-		if err := e.cli.ContainerStart(e.ctx, resp.ID, container.StartOptions{}); err != nil {
+		if _, err := e.cli.ContainerStart(e.ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 			e.t.Fatalf("start %s: %v", spec.suffix, err)
 		}
 	}
@@ -147,7 +146,8 @@ func (e *lifecycleEnv) updateWithHook(containerID, newImage string, onStage func
 
 func (e *lifecycleEnv) inspectByName(suffix string) container.InspectResponse {
 	e.t.Helper()
-	inspect, err := e.cli.ContainerInspect(e.ctx, e.name(suffix))
+	inspectResult, err := e.cli.ContainerInspect(e.ctx, e.name(suffix), client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		e.t.Fatalf("inspect %s: %v", suffix, err)
 	}
@@ -156,7 +156,7 @@ func (e *lifecycleEnv) inspectByName(suffix string) container.InspectResponse {
 
 func (e *lifecycleEnv) hasNetwork(containerID string) bool {
 	e.t.Helper()
-	exec, err := e.cli.ContainerExecCreate(e.ctx, containerID, container.ExecOptions{
+	exec, err := e.cli.ExecCreate(e.ctx, containerID, client.ExecCreateOptions{
 		Cmd:          []string{"ip", "-o", "-4", "addr", "show"},
 		AttachStdout: true,
 		AttachStderr: true,
@@ -164,7 +164,7 @@ func (e *lifecycleEnv) hasNetwork(containerID string) bool {
 	if err != nil {
 		e.t.Fatalf("exec create: %v", err)
 	}
-	attach, err := e.cli.ContainerExecAttach(e.ctx, exec.ID, container.ExecAttachOptions{})
+	attach, err := e.cli.ExecAttach(e.ctx, exec.ID, client.ExecAttachOptions{})
 	if err != nil {
 		e.t.Fatalf("exec attach: %v", err)
 	}
@@ -185,15 +185,15 @@ func (e *lifecycleEnv) hasNetwork(containerID string) bool {
 
 func (e *lifecycleEnv) assertNoLeftovers(suffix string) {
 	e.t.Helper()
-	containers, err := e.cli.ContainerList(e.ctx, container.ListOptions{
+	containers, err := e.cli.ContainerList(e.ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: filters.NewArgs(filters.Arg("name", e.name(suffix)+"-dockmon-")),
+		Filters: make(client.Filters).Add("name", e.name(suffix)+"-dockmon-"),
 	})
 	if err != nil {
 		e.t.Fatalf("list leftovers: %v", err)
 	}
-	if len(containers) != 0 {
-		e.t.Errorf("expected no backup or temp containers for %s, found %d", suffix, len(containers))
+	if len(containers.Items) != 0 {
+		e.t.Errorf("expected no backup or temp containers for %s, found %d", suffix, len(containers.Items))
 	}
 }
 
@@ -364,7 +364,7 @@ func TestLifecycle_DependentUpdateFailsWhileProviderIsStopped(t *testing.T) {
 	dependentID := env.create(containerSpec{suffix: "dependent", networkMode: "container:" + providerID})
 
 	timeout := 1
-	if err := env.cli.ContainerStop(env.ctx, providerID, container.StopOptions{Timeout: &timeout}); err != nil {
+	if _, err := env.cli.ContainerStop(env.ctx, providerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		t.Fatalf("stop provider: %v", err)
 	}
 
@@ -385,18 +385,18 @@ func TestLifecycle_DependentUpdateFailsWhileProviderIsStopped(t *testing.T) {
 func (e *lifecycleEnv) stop(containerID string) {
 	e.t.Helper()
 	timeout := 1
-	if err := e.cli.ContainerStop(e.ctx, containerID, container.StopOptions{Timeout: &timeout}); err != nil {
+	if _, err := e.cli.ContainerStop(e.ctx, containerID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		e.t.Fatalf("stop: %v", err)
 	}
 }
 
 func (e *lifecycleEnv) exec(containerID string, cmd ...string) {
 	e.t.Helper()
-	exec, err := e.cli.ContainerExecCreate(e.ctx, containerID, container.ExecOptions{Cmd: cmd})
+	exec, err := e.cli.ExecCreate(e.ctx, containerID, client.ExecCreateOptions{Cmd: cmd})
 	if err != nil {
 		e.t.Fatalf("exec create: %v", err)
 	}
-	if err := e.cli.ContainerExecStart(e.ctx, exec.ID, container.ExecStartOptions{}); err != nil {
+	if _, err := e.cli.ExecStart(e.ctx, exec.ID, client.ExecStartOptions{}); err != nil {
 		e.t.Fatalf("exec start: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -497,11 +497,12 @@ func TestLifecycle_StartFailureRollsBackAndRecoversDependent(t *testing.T) {
 
 	run := env.updateWithHook(providerID, lifecycleNewImage, func(stage string) {
 		if stage == StageStarting {
-			created, err := env.cli.ContainerInspect(env.ctx, env.name("provider"))
+			createdResult, err := env.cli.ContainerInspect(env.ctx, env.name("provider"), client.ContainerInspectOptions{})
+			created := createdResult.Container
 			if err != nil {
 				t.Fatalf("inspect new provider: %v", err)
 			}
-			if err := env.cli.ContainerRemove(env.ctx, created.ID, container.RemoveOptions{Force: true}); err != nil {
+			if _, err := env.cli.ContainerRemove(env.ctx, created.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 				t.Fatalf("remove new provider: %v", err)
 			}
 		}
@@ -552,7 +553,7 @@ func TestLifecycle_FailedRestoreNamesDependents(t *testing.T) {
 
 	run := env.updateWithHook(providerID, lifecycleNewImage, func(stage string) {
 		if stage == StageHealthCheck {
-			if err := env.cli.ContainerRemove(env.ctx, providerID, container.RemoveOptions{Force: true}); err != nil {
+			if _, err := env.cli.ContainerRemove(env.ctx, providerID, client.ContainerRemoveOptions{Force: true}); err != nil {
 				t.Fatalf("remove backup: %v", err)
 			}
 		}

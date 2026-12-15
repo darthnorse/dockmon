@@ -1,14 +1,18 @@
 package docker
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/network"
 )
 
 func TestBuildCreateNetworkOptions_DefaultsDriverToBridge(t *testing.T) {
-	opts := buildCreateNetworkOptions("", "", "", false)
+	opts, err := buildCreateNetworkOptions("", "", "", false)
+	if err != nil {
+		t.Fatalf("buildCreateNetworkOptions: %v", err)
+	}
 
 	if opts.Driver != "bridge" {
 		t.Fatalf("empty driver should default to bridge, got %q", opts.Driver)
@@ -22,16 +26,19 @@ func TestBuildCreateNetworkOptions_DefaultsDriverToBridge(t *testing.T) {
 }
 
 func TestBuildCreateNetworkOptions_WithSubnetAndGateway(t *testing.T) {
-	opts := buildCreateNetworkOptions("bridge", "172.30.0.0/16", "172.30.0.1", true)
+	opts, err := buildCreateNetworkOptions("bridge", "172.30.0.0/16", "172.30.0.1", true)
+	if err != nil {
+		t.Fatalf("buildCreateNetworkOptions: %v", err)
+	}
 
 	if opts.IPAM == nil || len(opts.IPAM.Config) != 1 {
 		t.Fatalf("expected one IPAM config, got %+v", opts.IPAM)
 	}
 	cfg := opts.IPAM.Config[0]
-	if cfg.Subnet != "172.30.0.0/16" {
+	if cfg.Subnet != netip.MustParsePrefix("172.30.0.0/16") {
 		t.Fatalf("subnet: got %q", cfg.Subnet)
 	}
-	if cfg.Gateway != "172.30.0.1" {
+	if cfg.Gateway != netip.MustParseAddr("172.30.0.1") {
 		t.Fatalf("gateway: got %q", cfg.Gateway)
 	}
 	if !opts.Internal {
@@ -40,15 +47,18 @@ func TestBuildCreateNetworkOptions_WithSubnetAndGateway(t *testing.T) {
 }
 
 func TestBuildCreateNetworkOptions_SubnetWithoutGateway(t *testing.T) {
-	opts := buildCreateNetworkOptions("macvlan", "10.0.0.0/24", "", false)
+	opts, err := buildCreateNetworkOptions("macvlan", "10.0.0.0/24", "", false)
+	if err != nil {
+		t.Fatalf("buildCreateNetworkOptions: %v", err)
+	}
 
 	if opts.Driver != "macvlan" {
 		t.Fatalf("driver: got %q", opts.Driver)
 	}
-	if opts.IPAM == nil || opts.IPAM.Config[0].Subnet != "10.0.0.0/24" {
+	if opts.IPAM == nil || opts.IPAM.Config[0].Subnet != netip.MustParsePrefix("10.0.0.0/24") {
 		t.Fatalf("expected subnet config, got %+v", opts.IPAM)
 	}
-	if opts.IPAM.Config[0].Gateway != "" {
+	if opts.IPAM.Config[0].Gateway.IsValid() {
 		t.Fatalf("gateway should be empty, got %q", opts.IPAM.Config[0].Gateway)
 	}
 }
@@ -56,13 +66,15 @@ func TestBuildCreateNetworkOptions_SubnetWithoutGateway(t *testing.T) {
 func TestNetworkInfoFromInspect_ExtractsFields(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	n := network.Inspect{
-		ID:       "abc123def456789aaaaaaaaaaaaaaaaaaaaa",
-		Name:     "my-net",
-		Driver:   "bridge",
-		Scope:    "local",
-		Created:  created,
-		Internal: false,
-		IPAM:     network.IPAM{Config: []network.IPAMConfig{{Subnet: "172.20.0.0/16"}}},
+		Network: network.Network{
+			ID:       "abc123def456789aaaaaaaaaaaaaaaaaaaaa",
+			Name:     "my-net",
+			Driver:   "bridge",
+			Scope:    "local",
+			Created:  created,
+			Internal: false,
+			IPAM:     network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("172.20.0.0/16")}}},
+		},
 		Containers: map[string]network.EndpointResource{
 			"containerfullid0000000000000000000000": {Name: "/web"},
 		},
@@ -94,7 +106,7 @@ func TestNetworkInfoFromInspect_ExtractsFields(t *testing.T) {
 }
 
 func TestNetworkInfoFromInspect_FlagsBuiltinAndNoSubnet(t *testing.T) {
-	n := network.Inspect{ID: "hostnet00", Name: "host", Driver: "host"}
+	n := network.Inspect{Network: network.Network{ID: "hostnet00", Name: "host", Driver: "host"}}
 
 	info := networkInfoFromInspect(n)
 

@@ -3,13 +3,15 @@
 package update
 
 import (
+	"net/netip"
 	"fmt"
 	"maps"
 	"slices"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 type customEndpoint struct {
@@ -22,14 +24,16 @@ type customEndpoint struct {
 // `docker run` followed by `docker network connect`.
 func (e *lifecycleEnv) createOnDefaultBridge(suffix string, custom map[string]customEndpoint) string {
 	e.t.Helper()
-	resp, err := e.cli.ContainerCreate(e.ctx,
-		&container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
-		&container.HostConfig{}, nil, nil, e.name(suffix))
+	resp, err := e.cli.ContainerCreate(e.ctx, client.ContainerCreateOptions{
+		Config: &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
+		HostConfig: &container.HostConfig{},
+		Name: e.name(suffix),
+	})
 	if err != nil {
 		e.t.Fatalf("create %s: %v", suffix, err)
 	}
 	e.connectCustom(resp.ID, custom)
-	if err := e.cli.ContainerStart(e.ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := e.cli.ContainerStart(e.ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		e.t.Fatalf("start %s: %v", suffix, err)
 	}
 	return resp.ID
@@ -40,12 +44,12 @@ func (e *lifecycleEnv) connectCustom(id string, custom map[string]customEndpoint
 	for name, ep := range custom {
 		settings := &network.EndpointSettings{}
 		if ep.ip != "" {
-			settings.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ep.ip}
+			settings.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(ep.ip)}
 		}
 		if ep.alias != "" {
 			settings.Aliases = []string{ep.alias}
 		}
-		if err := e.cli.NetworkConnect(e.ctx, name, id, settings); err != nil {
+		if _, err := e.cli.NetworkConnect(e.ctx, name, client.NetworkConnectOptions{Container: id, EndpointConfig: settings}); err != nil {
 			e.t.Fatalf("connect %s: %v", name, err)
 		}
 	}
@@ -67,10 +71,10 @@ func (e *lifecycleEnv) assertNetworks(inspect container.InspectResponse, base []
 	for name, ep := range custom {
 		attached := inspect.NetworkSettings.Networks[name]
 		if ep.ip != "" {
-			if attached.IPAMConfig == nil || attached.IPAMConfig.IPv4Address != ep.ip {
+			if attached.IPAMConfig == nil || addrString(attached.IPAMConfig.IPv4Address) != ep.ip {
 				e.t.Errorf("%s: want static IP %s, got IPAM %+v", name, ep.ip, attached.IPAMConfig)
 			}
-			if inspect.State.Running && attached.IPAddress != ep.ip {
+			if inspect.State.Running && addrString(attached.IPAddress) != ep.ip {
 				e.t.Errorf("%s: want address %s, got %q", name, ep.ip, attached.IPAddress)
 			}
 		}
@@ -145,7 +149,7 @@ func TestLifecycle_DefaultBridgeProviderRollbackRestoresNetworksAndDependent(t *
 				if stage == StageStarting {
 					created := env.inspectByName("provider")
 					env.assertNetworks(created, []string{"bridge"}, custom)
-					if err := env.cli.ContainerRemove(env.ctx, created.ID, container.RemoveOptions{Force: true}); err != nil {
+					if _, err := env.cli.ContainerRemove(env.ctx, created.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 						t.Fatalf("remove new provider: %v", err)
 					}
 				}
@@ -168,10 +172,11 @@ func TestLifecycle_DefaultBridgeProviderRollbackRestoresNetworksAndDependent(t *
 
 func (e *lifecycleEnv) restartAndAssertNetworks(id string, base []string, custom map[string]customEndpoint) {
 	e.t.Helper()
-	if err := e.cli.ContainerRestart(e.ctx, id, container.StopOptions{}); err != nil {
+	if _, err := e.cli.ContainerRestart(e.ctx, id, client.ContainerRestartOptions{}); err != nil {
 		e.t.Fatalf("updated container cannot restart: %v", err)
 	}
-	restarted, err := e.cli.ContainerInspect(e.ctx, id)
+	restartedResult, err := e.cli.ContainerInspect(e.ctx, id, client.ContainerInspectOptions{})
+	restarted := restartedResult.Container
 	if err != nil {
 		e.t.Fatalf("inspect after restart: %v", err)
 	}
@@ -216,7 +221,7 @@ func TestLifecycle_FallbackPlainNetworksKept(t *testing.T) {
 				var base []string
 				if shape.bridgeDisconnected {
 					id = env.createOnDefaultBridge("app", custom)
-					if err := env.cli.NetworkDisconnect(env.ctx, "bridge", id, true); err != nil {
+					if _, err := env.cli.NetworkDisconnect(env.ctx, "bridge", client.NetworkDisconnectOptions{Container: id, Force: true}); err != nil {
 						t.Fatalf("disconnect bridge: %v", err)
 					}
 					base = []string{"bridge"}
@@ -224,7 +229,7 @@ func TestLifecycle_FallbackPlainNetworksKept(t *testing.T) {
 					gone := env.createNetwork("gone", fmt.Sprintf("172.31.%d.0/24", octet))
 					id = env.create(containerSpec{suffix: "app", networkMode: gone})
 					env.connectCustom(id, custom)
-					if err := env.cli.NetworkDisconnect(env.ctx, gone, id, true); err != nil {
+					if _, err := env.cli.NetworkDisconnect(env.ctx, gone, client.NetworkDisconnectOptions{Container: id, Force: true}); err != nil {
 						t.Fatalf("disconnect %s: %v", gone, err)
 					}
 					base = []string{gone}

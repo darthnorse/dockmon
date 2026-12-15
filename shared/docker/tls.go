@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 // CreateTLSClient creates a Docker client with TLS configuration from PEM-encoded certificates
@@ -21,7 +21,6 @@ func CreateTLSClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client.Cl
 
 	return client.NewClientWithOpts(
 		client.WithHost(hostAddress),
-		client.WithAPIVersionNegotiation(),
 		tlsOpt,
 	)
 }
@@ -68,7 +67,6 @@ func newTLSTransport(tlsConfig *tls.Config) *http.Transport {
 func CreateLocalClient() (*client.Client, error) {
 	return client.NewClientWithOpts(
 		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
 	)
 }
 
@@ -77,7 +75,6 @@ func CreateLocalClient() (*client.Client, error) {
 func CreateRemoteClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client.Client, error) {
 	clientOpts := []client.Opt{
 		client.WithHost(hostAddress),
-		client.WithAPIVersionNegotiation(),
 	}
 
 	// If TLS certificates provided, configure TLS

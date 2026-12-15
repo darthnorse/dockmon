@@ -153,13 +153,11 @@
       "Networks": {
         "bridge": {
           "Aliases": null,
-          "DNSNames": null,
           "DriverOpts": null,
           "EndpointID": "",
           "Gateway": "",
           "GlobalIPv6Address": "",
           "GlobalIPv6PrefixLen": 0,
-          "GwPriority": 0,
           "IPAMConfig": null,
           "IPAddress": "",
           "IPPrefixLen": 0,

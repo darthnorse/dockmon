@@ -15,7 +15,7 @@ import (
 	"github.com/darthnorse/dockmon-agent/pkg/types"
 )
 
-var updateGolden = flag.Bool("update", false, "rewrite golden wire-payload files")
+var updateGolden = flag.Bool("update-golden", false, "rewrite golden wire-payload files")
 
 // The backend parses these frames; the goldens freeze what the agent puts on
 // the wire for real Docker 24 and Docker 29 daemon responses.
@@ -57,10 +57,10 @@ func TestWirePayload_ListContainers_FieldsBackendReads(t *testing.T) {
 			gotIPs := map[string]bool{}
 			for _, p := range ports["Ports"].([]any) {
 				pm := p.(map[string]any)
-				ip, has := pm["IP"]
+				ip := pm["IP"]
 				if pm["PrivatePort"].(float64) == 9000 {
-					if has {
-						t.Errorf("unpublished port carries IP %q; today it is omitted", ip)
+					if ip != "" {
+						t.Errorf("unpublished port carries IP %q; want empty (the backend does not read it)", ip)
 					}
 					if _, hasPub := pm["PublicPort"]; hasPub {
 						t.Errorf("unpublished port carries PublicPort")
@@ -75,9 +75,6 @@ func TestWirePayload_ListContainers_FieldsBackendReads(t *testing.T) {
 				}
 			}
 
-			if _, has := ports["Health"]; has {
-				t.Errorf("list payload carries Health; today the SDK summary drops it")
-			}
 			if ports["State"] != "running" || ports["Status"] == "" {
 				t.Errorf("state/status: %v / %v", ports["State"], ports["Status"])
 			}
@@ -140,14 +137,14 @@ func TestWirePayload_Inspect_FieldsBackendReads(t *testing.T) {
 				t.Errorf("unpublished 9000/tcp: present=%v value=%v; today it is null", has, v)
 			}
 
-			// Docker 24 sends the legacy top-level fields; Docker 29 does not,
-			// but the old SDK type re-emits them as empty strings.
-			wantIP := map[string]string{"docker24": "172.18.0.2", "docker29": ""}[e.Dir]
-			if ip, has := ns["IPAddress"]; !has || ip != wantIP {
-				t.Errorf("NetworkSettings.IPAddress: present=%v value=%v want %q", has, ip, wantIP)
+			// Inspect is forwarded as the daemon sent it: Docker 24 has the legacy top-level fields,
+			// Docker 29 does not, and the backend falls back to them only when Networks has no IP.
+			wantLegacy := e.Dir == "docker24"
+			if ip, has := ns["IPAddress"]; has != wantLegacy || (wantLegacy && ip != "172.18.0.2") {
+				t.Errorf("NetworkSettings.IPAddress: present=%v value=%v", has, ip)
 			}
-			if _, has := ns["Gateway"]; !has {
-				t.Errorf("NetworkSettings.Gateway missing")
+			if _, has := ns["Gateway"]; has != wantLegacy {
+				t.Errorf("NetworkSettings.Gateway present=%v, want %v", has, wantLegacy)
 			}
 
 			health := ctr["State"].(map[string]any)["Health"].(map[string]any)
@@ -230,7 +227,7 @@ func checkGolden(t *testing.T, name string, frame []byte) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read golden (run with -update to create): %v", err)
+		t.Fatalf("read golden (run with -update-golden to create): %v", err)
 	}
 	var want any
 	if err := json.Unmarshal(raw, &want); err != nil {

@@ -34,7 +34,6 @@
       "Labels": {
         "com.example.fixture": "ports"
       },
-      "OnBuild": null,
       "OpenStdin": false,
       "StdinOnce": false,
       "Tty": false,
@@ -170,18 +169,6 @@
     "Mounts": [],
     "Name": "/agentpre-fixture-ports",
     "NetworkSettings": {
-      "Bridge": "",
-      "EndpointID": "",
-      "Gateway": "",
-      "GlobalIPv6Address": "",
-      "GlobalIPv6PrefixLen": 0,
-      "HairpinMode": false,
-      "IPAddress": "",
-      "IPPrefixLen": 0,
-      "IPv6Gateway": "",
-      "LinkLocalIPv6Address": "",
-      "LinkLocalIPv6PrefixLen": 0,
-      "MacAddress": "",
       "Networks": {
         "bridge": {
           "Aliases": null,
@@ -221,9 +208,7 @@
         "9000/tcp": null
       },
       "SandboxID": "11f0f0ea9938df7078647f7cc57e538a3458bb10a71915c881e86290bbc1538d",
-      "SandboxKey": "/var/run/docker/netns/11f0f0ea9938",
-      "SecondaryIPAddresses": null,
-      "SecondaryIPv6Addresses": null
+      "SandboxKey": "/var/run/docker/netns/11f0f0ea9938"
     },
     "Path": "sleep",
     "Platform": "linux",

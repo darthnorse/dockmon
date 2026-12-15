@@ -10,9 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -28,20 +27,20 @@ import (
 // mockDockerClient creates a mock Docker client for testing
 type mockDockerClient struct {
 	client.Client
-	containers   []types.Container
-	containerMap map[string]types.ContainerJSON
+	containers   []container.Summary
+	containerMap map[string]container.InspectResponse
 }
 
-func (m *mockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]types.Container, error) {
+func (m *mockDockerClient) ContainerList(ctx context.Context, options client.ContainerListOptions) ([]container.Summary, error) {
 	return m.containers, nil
 }
 
-func (m *mockDockerClient) ContainerInspect(ctx context.Context, containerID string) (types.ContainerJSON, error) {
+func (m *mockDockerClient) ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error) {
 	if c, ok := m.containerMap[containerID]; ok {
 		return c, nil
 	}
 	// Return default for unknown container
-	return types.ContainerJSON{}, nil
+	return container.InspectResponse{}, nil
 }
 
 func TestFindDependentContainers_ByName(t *testing.T) {
@@ -51,23 +50,21 @@ func TestFindDependentContainers_ByName(t *testing.T) {
 	log.SetLevel(logrus.ErrorLevel)
 
 	// Parent container (VPN - gluetun)
-	parentInspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   "abc123def45678901234567890123456789012345678901234567890123456",
-			Name: "/gluetun",
-		},
+	parentInspect := &container.InspectResponse{
+		ID:   "abc123def45678901234567890123456789012345678901234567890123456",
+		Name: "/gluetun",
+	
 	}
 
 	// Dependent container (qBittorrent) using parent's network
 	dependentID := "def456ghi78901234567890123456789012345678901234567890123456789"
-	dependentInspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   dependentID,
-			Name: "/qbittorrent",
-			HostConfig: &container.HostConfig{
-				NetworkMode: "container:gluetun", // Using NAME
-			},
+	dependentInspect := container.InspectResponse{
+		ID:   dependentID,
+		Name: "/qbittorrent",
+		HostConfig: &container.HostConfig{
+			NetworkMode: "container:gluetun", // Using NAME
 		},
+	
 		Config: &container.Config{
 			Image: "linuxserver/qbittorrent:latest",
 		},
@@ -75,26 +72,25 @@ func TestFindDependentContainers_ByName(t *testing.T) {
 
 	// Independent container (not using network_mode: container:X)
 	independentID := "xyz789uvw01234567890123456789012345678901234567890123456789012"
-	independentInspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   independentID,
-			Name: "/nginx",
-			HostConfig: &container.HostConfig{
-				NetworkMode: "bridge",
-			},
+	independentInspect := container.InspectResponse{
+		ID:   independentID,
+		Name: "/nginx",
+		HostConfig: &container.HostConfig{
+			NetworkMode: "bridge",
 		},
+	
 		Config: &container.Config{
 			Image: "nginx:latest",
 		},
 	}
 
 	mockClient := &mockDockerClient{
-		containers: []types.Container{
+		containers: []container.Summary{
 			{ID: parentInspect.ID, Names: []string{"/gluetun"}},
 			{ID: dependentID, Names: []string{"/qbittorrent"}},
 			{ID: independentID, Names: []string{"/nginx"}},
 		},
-		containerMap: map[string]types.ContainerJSON{
+		containerMap: map[string]container.InspectResponse{
 			parentInspect.ID: *parentInspect,
 			dependentID:      dependentInspect,
 			independentID:    independentInspect,
@@ -139,34 +135,32 @@ func TestFindDependentContainers_ByID(t *testing.T) {
 	parentID := "abc123def45678901234567890123456789012345678901234567890123456"
 	parentShortID := parentID[:12] // abc123def456
 
-	parentInspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   parentID,
-			Name: "/gluetun",
-		},
+	parentInspect := &container.InspectResponse{
+		ID:   parentID,
+		Name: "/gluetun",
+	
 	}
 
 	// Dependent using FULL ID
 	dependentID := "ghi789jkl01234567890123456789012345678901234567890123456789012"
-	dependentInspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   dependentID,
-			Name: "/transmission",
-			HostConfig: &container.HostConfig{
-				NetworkMode: container.NetworkMode("container:" + parentID), // Using FULL ID
-			},
+	dependentInspect := container.InspectResponse{
+		ID:   dependentID,
+		Name: "/transmission",
+		HostConfig: &container.HostConfig{
+			NetworkMode: container.NetworkMode("container:" + parentID), // Using FULL ID
 		},
+	
 		Config: &container.Config{
 			Image: "linuxserver/transmission:latest",
 		},
 	}
 
 	mockClient := &mockDockerClient{
-		containers: []types.Container{
+		containers: []container.Summary{
 			{ID: parentID, Names: []string{"/gluetun"}},
 			{ID: dependentID, Names: []string{"/transmission"}},
 		},
-		containerMap: map[string]types.ContainerJSON{
+		containerMap: map[string]container.InspectResponse{
 			parentID:    *parentInspect,
 			dependentID: dependentInspect,
 		},
@@ -200,46 +194,43 @@ func TestFindDependentContainers_MultipleDependents(t *testing.T) {
 	log.SetLevel(logrus.ErrorLevel)
 
 	parentID := "abc123def45678901234567890123456789012345678901234567890123456"
-	parentInspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   parentID,
-			Name: "/gluetun",
-		},
+	parentInspect := &container.InspectResponse{
+		ID:   parentID,
+		Name: "/gluetun",
+	
 	}
 
 	// First dependent - qBittorrent
 	dep1ID := "def456ghi78901234567890123456789012345678901234567890123456789"
-	dep1Inspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   dep1ID,
-			Name: "/qbittorrent",
-			HostConfig: &container.HostConfig{
-				NetworkMode: "container:gluetun",
-			},
+	dep1Inspect := container.InspectResponse{
+		ID:   dep1ID,
+		Name: "/qbittorrent",
+		HostConfig: &container.HostConfig{
+			NetworkMode: "container:gluetun",
 		},
+	
 		Config: &container.Config{Image: "linuxserver/qbittorrent"},
 	}
 
 	// Second dependent - Transmission
 	dep2ID := "ghi789jkl01234567890123456789012345678901234567890123456789012"
-	dep2Inspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   dep2ID,
-			Name: "/transmission",
-			HostConfig: &container.HostConfig{
-				NetworkMode: "container:gluetun",
-			},
+	dep2Inspect := container.InspectResponse{
+		ID:   dep2ID,
+		Name: "/transmission",
+		HostConfig: &container.HostConfig{
+			NetworkMode: "container:gluetun",
 		},
+	
 		Config: &container.Config{Image: "linuxserver/transmission"},
 	}
 
 	mockClient := &mockDockerClient{
-		containers: []types.Container{
+		containers: []container.Summary{
 			{ID: parentID, Names: []string{"/gluetun"}},
 			{ID: dep1ID, Names: []string{"/qbittorrent"}},
 			{ID: dep2ID, Names: []string{"/transmission"}},
 		},
-		containerMap: map[string]types.ContainerJSON{
+		containerMap: map[string]container.InspectResponse{
 			parentID: *parentInspect,
 			dep1ID:   dep1Inspect,
 			dep2ID:   dep2Inspect,
@@ -282,32 +273,30 @@ func TestFindDependentContainers_NoDependents(t *testing.T) {
 	log.SetLevel(logrus.ErrorLevel)
 
 	parentID := "abc123def45678901234567890123456789012345678901234567890123456"
-	parentInspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   parentID,
-			Name: "/nginx",
-		},
+	parentInspect := &container.InspectResponse{
+		ID:   parentID,
+		Name: "/nginx",
+	
 	}
 
 	// Independent container
 	independentID := "def456ghi78901234567890123456789012345678901234567890123456789"
-	independentInspect := types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			ID:   independentID,
-			Name: "/postgres",
-			HostConfig: &container.HostConfig{
-				NetworkMode: "bridge",
-			},
+	independentInspect := container.InspectResponse{
+		ID:   independentID,
+		Name: "/postgres",
+		HostConfig: &container.HostConfig{
+			NetworkMode: "bridge",
 		},
+	
 		Config: &container.Config{Image: "postgres:14"},
 	}
 
 	mockClient := &mockDockerClient{
-		containers: []types.Container{
+		containers: []container.Summary{
 			{ID: parentID, Names: []string{"/nginx"}},
 			{ID: independentID, Names: []string{"/postgres"}},
 		},
-		containerMap: map[string]types.ContainerJSON{
+		containerMap: map[string]container.InspectResponse{
 			parentID:      *parentInspect,
 			independentID: independentInspect,
 		},
@@ -340,13 +329,13 @@ func findDependentContainersWithClient(
 	ctx context.Context,
 	cli dockerClient,
 	log *logrus.Logger,
-	parentContainer *types.ContainerJSON,
+	parentContainer *container.InspectResponse,
 	parentName string,
 	parentID string,
 ) ([]DependentContainer, error) {
 	var dependents []DependentContainer
 
-	containers, err := cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, err
 	}
@@ -395,8 +384,8 @@ func findDependentContainersWithClient(
 
 // dockerClient interface for mocking
 type dockerClient interface {
-	ContainerList(ctx context.Context, options container.ListOptions) ([]types.Container, error)
-	ContainerInspect(ctx context.Context, containerID string) (types.ContainerJSON, error)
+	ContainerList(ctx context.Context, options client.ContainerListOptions) ([]container.Summary, error)
+	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
 }
 
 func TestFindDependents_OnlyReportsUninspectableContainersLinkedToTheProvider(t *testing.T) {
@@ -426,7 +415,7 @@ func TestFindDependents_OnlyReportsUninspectableContainersLinkedToTheProvider(t 
 	}
 	log := logrus.New()
 	log.SetOutput(io.Discard)
-	provider := types.ContainerJSON{ContainerJSONBase: &types.ContainerJSONBase{ID: providerID}}
+	provider := container.InspectResponse{ID: providerID,}
 
 	_, uninspectable, err := findDependents(context.Background(), cli, log, &provider, "gluetun", providerID[:12])
 

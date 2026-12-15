@@ -1,11 +1,11 @@
 package update
 
 import (
+	"net/netip"
 	"testing"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/sirupsen/logrus"
 )
 
@@ -525,13 +525,12 @@ func TestExtractNetworkConfig_BridgeMode(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "bridge",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "bridge",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{},
 		},
 	}
@@ -550,13 +549,12 @@ func TestExtractNetworkConfig_HostMode(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "host",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "host",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{},
 		},
 	}
@@ -575,13 +573,12 @@ func TestExtractNetworkConfig_ContainerMode(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "container:gluetun",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "container:gluetun",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{},
 		},
 	}
@@ -600,18 +597,17 @@ func TestExtractNetworkConfig_SingleCustomNetworkNoConfig(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "my-custom-net",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "my-custom-net",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"my-custom-net": {
 					NetworkID: "abc123",
-					Gateway:   "172.18.0.1",
-					IPAddress: "172.18.0.5", // Dynamic (assigned by Docker)
+					Gateway:   netip.MustParseAddr("172.18.0.1"),
+					IPAddress: netip.MustParseAddr("172.18.0.5"), // Dynamic (assigned by Docker)
 					Aliases:   nil,
 				},
 			},
@@ -633,21 +629,20 @@ func TestExtractNetworkConfig_SingleCustomNetworkWithStaticIP(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "my-custom-net",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "my-custom-net",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"my-custom-net": {
 					NetworkID: "abc123",
-					IPAddress: "172.18.0.100",
+					IPAddress: netip.MustParseAddr("172.18.0.100"),
 					IPAMConfig: &network.EndpointIPAMConfig{
-						IPv4Address: "172.18.0.100", // User-configured
+						IPv4Address: netip.MustParseAddr("172.18.0.100"), // User-configured
 					},
-					Gateway: "172.18.0.1",
+					Gateway: netip.MustParseAddr("172.18.0.1"),
 					Aliases: nil,
 				},
 			},
@@ -668,7 +663,7 @@ func TestExtractNetworkConfig_SingleCustomNetworkWithStaticIP(t *testing.T) {
 	}
 	// Verify static IP is preserved
 	endpoint := primaryNet.EndpointsConfig["my-custom-net"]
-	if endpoint.IPAMConfig == nil || endpoint.IPAMConfig.IPv4Address != "172.18.0.100" {
+	if endpoint.IPAMConfig == nil || endpoint.IPAMConfig.IPv4Address != netip.MustParseAddr("172.18.0.100") {
 		t.Error("Expected static IP 172.18.0.100 to be preserved")
 	}
 	if additionalNets != nil {
@@ -680,17 +675,16 @@ func TestExtractNetworkConfig_SingleCustomNetworkWithAliases(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "my-custom-net",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "my-custom-net",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"my-custom-net": {
 					NetworkID: "abc123",
-					IPAddress: "172.18.0.5",
+					IPAddress: netip.MustParseAddr("172.18.0.5"),
 					Aliases:   []string{"web", "frontend", "abc123def456"}, // Last one is auto-generated
 				},
 			},
@@ -717,27 +711,26 @@ func TestExtractNetworkConfig_MultipleNetworks(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "frontend-net",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "frontend-net",
 		},
-		NetworkSettings: &types.NetworkSettings{
+	
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"frontend-net": {
 					NetworkID: "abc123",
-					IPAddress: "172.18.0.10",
+					IPAddress: netip.MustParseAddr("172.18.0.10"),
 					IPAMConfig: &network.EndpointIPAMConfig{
-						IPv4Address: "172.18.0.10",
+						IPv4Address: netip.MustParseAddr("172.18.0.10"),
 					},
 					Aliases: []string{"web"},
 				},
 				"backend-net": {
 					NetworkID: "def456",
-					IPAddress: "172.19.0.10",
+					IPAddress: netip.MustParseAddr("172.19.0.10"),
 					IPAMConfig: &network.EndpointIPAMConfig{
-						IPv4Address: "172.19.0.10",
+						IPv4Address: netip.MustParseAddr("172.19.0.10"),
 					},
 					Aliases: []string{"api"},
 				},
@@ -768,12 +761,11 @@ func TestExtractNetworkConfig_EmptyNetworkSettings(t *testing.T) {
 	log := logrus.New()
 	log.SetLevel(logrus.ErrorLevel)
 
-	inspect := &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			HostConfig: &container.HostConfig{
-				NetworkMode: "bridge",
-			},
+	inspect := &container.InspectResponse{
+		HostConfig: &container.HostConfig{
+			NetworkMode: "bridge",
 		},
+	
 		NetworkSettings: nil,
 	}
 
@@ -791,7 +783,7 @@ func TestExtractNetworkConfig_EmptyNetworkSettings(t *testing.T) {
 func TestBuildEndpointConfig_WithStaticIP(t *testing.T) {
 	data := &network.EndpointSettings{
 		IPAMConfig: &network.EndpointIPAMConfig{
-			IPv4Address: "172.18.0.100",
+			IPv4Address: netip.MustParseAddr("172.18.0.100"),
 		},
 	}
 
@@ -800,7 +792,7 @@ func TestBuildEndpointConfig_WithStaticIP(t *testing.T) {
 	if result.IPAMConfig == nil {
 		t.Fatal("Expected IPAMConfig")
 	}
-	if result.IPAMConfig.IPv4Address != "172.18.0.100" {
+	if result.IPAMConfig.IPv4Address != netip.MustParseAddr("172.18.0.100") {
 		t.Errorf("Expected IPv4Address=172.18.0.100, got %s", result.IPAMConfig.IPv4Address)
 	}
 }
@@ -808,8 +800,8 @@ func TestBuildEndpointConfig_WithStaticIP(t *testing.T) {
 func TestBuildEndpointConfig_WithIPv6(t *testing.T) {
 	data := &network.EndpointSettings{
 		IPAMConfig: &network.EndpointIPAMConfig{
-			IPv4Address: "172.18.0.100",
-			IPv6Address: "2001:db8::1",
+			IPv4Address: netip.MustParseAddr("172.18.0.100"),
+			IPv6Address: netip.MustParseAddr("2001:db8::1"),
 		},
 	}
 
@@ -818,10 +810,10 @@ func TestBuildEndpointConfig_WithIPv6(t *testing.T) {
 	if result.IPAMConfig == nil {
 		t.Fatal("Expected IPAMConfig")
 	}
-	if result.IPAMConfig.IPv4Address != "172.18.0.100" {
+	if result.IPAMConfig.IPv4Address != netip.MustParseAddr("172.18.0.100") {
 		t.Error("Expected IPv4 to be preserved")
 	}
-	if result.IPAMConfig.IPv6Address != "2001:db8::1" {
+	if result.IPAMConfig.IPv6Address != netip.MustParseAddr("2001:db8::1") {
 		t.Error("Expected IPv6 to be preserved")
 	}
 }

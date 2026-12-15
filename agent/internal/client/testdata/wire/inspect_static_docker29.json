@@ -20,7 +20,6 @@
       "Hostname": "cb5ec9b272e2",
       "Image": "alpine:latest",
       "Labels": {},
-      "OnBuild": null,
       "OpenStdin": false,
       "StdinOnce": false,
       "Tty": false,
@@ -143,18 +142,6 @@
     "Mounts": [],
     "Name": "/agentpre-fixture-static",
     "NetworkSettings": {
-      "Bridge": "",
-      "EndpointID": "",
-      "Gateway": "",
-      "GlobalIPv6Address": "",
-      "GlobalIPv6PrefixLen": 0,
-      "HairpinMode": false,
-      "IPAddress": "",
-      "IPPrefixLen": 0,
-      "IPv6Gateway": "",
-      "LinkLocalIPv6Address": "",
-      "LinkLocalIPv6PrefixLen": 0,
-      "MacAddress": "",
       "Networks": {
         "agentpre-fixture-net": {
           "Aliases": null,
@@ -169,7 +156,8 @@
           "GlobalIPv6PrefixLen": 0,
           "GwPriority": 0,
           "IPAMConfig": {
-            "IPv4Address": "172.31.250.10"
+            "IPv4Address": "172.31.250.10",
+            "IPv6Address": ""
           },
           "IPAddress": "172.31.250.10",
           "IPPrefixLen": 24,
@@ -190,7 +178,10 @@
           "GlobalIPv6Address": "fd00:dead:beef::2",
           "GlobalIPv6PrefixLen": 64,
           "GwPriority": 0,
-          "IPAMConfig": {},
+          "IPAMConfig": {
+            "IPv4Address": "",
+            "IPv6Address": ""
+          },
           "IPAddress": "172.31.251.2",
           "IPPrefixLen": 24,
           "IPv6Gateway": "fd00:dead:beef::1",
@@ -201,9 +192,7 @@
       },
       "Ports": {},
       "SandboxID": "c11b01b4d611f6a3774b41fcd858b83df3ae38a91e3cc7407de45977f6fff8a2",
-      "SandboxKey": "/var/run/docker/netns/c11b01b4d611",
-      "SecondaryIPAddresses": null,
-      "SecondaryIPv6Addresses": null
+      "SandboxKey": "/var/run/docker/netns/c11b01b4d611"
     },
     "Path": "sleep",
     "Platform": "linux",

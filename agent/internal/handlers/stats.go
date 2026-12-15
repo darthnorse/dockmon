@@ -14,7 +14,8 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/client/statsmsg"
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -48,7 +49,7 @@ var (
 // satisfies it; tests substitute a fake.
 type statsDockerClient interface {
 	ListContainers(ctx context.Context) ([]docker.ContainerWithDigest, error)
-	ContainerStats(ctx context.Context, containerID string, stream bool) (container.StatsResponseReader, error)
+	ContainerStats(ctx context.Context, containerID string, stream bool) (client.ContainerStatsResult, error)
 }
 
 // statsStream is one collector registration. Its pointer identity is the token

@@ -2,9 +2,12 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
@@ -12,6 +15,9 @@ import (
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
 	"github.com/docker/go-connections/tlsconfig"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -287,4 +293,51 @@ func TestCreateComposeService_KeepsAmbientCredentialHelpers(t *testing.T) {
 	assert.Empty(t, configFile.CredentialsStore)
 	assert.Equal(t, map[string]string{"registry.example:5000": "ecr-login"}, configFile.CredentialHelpers)
 	assert.Equal(t, "u", configFile.AuthConfigs["registry.example:5000"].Username)
+}
+
+func TestCreateComposeService_LegacyEngineGetsTheTopLevelMAC(t *testing.T) {
+	for _, tc := range []struct {
+		apiVersion string
+		wantMAC    bool
+	}{{"1.43", true}, {"1.44", false}} {
+		t.Run(tc.apiVersion, func(t *testing.T) {
+			var createBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Api-Version", tc.apiVersion)
+				if strings.HasSuffix(r.URL.Path, "/containers/create") {
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&createBody))
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"Id":"abc","Warnings":[]}`)
+					return
+				}
+				_, _ = io.WriteString(w, "OK")
+			}))
+			t.Cleanup(srv.Close)
+
+			_, cli, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+				DeploymentID: "test-deploy",
+				ProjectName:  "test-project",
+				DockerHost:   "tcp://" + srv.Listener.Addr().String(),
+			})
+			require.NoError(t, err)
+			defer cli.Client().Close()
+
+			mac, err := net.ParseMAC("02:42:ac:11:00:99")
+			require.NoError(t, err)
+			_, err = cli.Client().ContainerCreate(context.Background(), client.ContainerCreateOptions{
+				Config:     &container.Config{Image: "app:1"},
+				HostConfig: &container.HostConfig{NetworkMode: "app_default"},
+				NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+					"app_default": {MacAddress: network.HardwareAddr(mac)},
+				}},
+			})
+			require.NoError(t, err)
+
+			if tc.wantMAC {
+				assert.Equal(t, "02:42:ac:11:00:99", createBody["MacAddress"])
+			} else {
+				assert.NotContains(t, createBody, "MacAddress")
+			}
+		})
+	}
 }

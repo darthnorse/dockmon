@@ -28,6 +28,7 @@ import (
 	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/jsonmessage"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -318,6 +319,17 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 			tlsFiles.Cleanup(s.log)
 		}
 		return nil, nil, nil, err
+	}
+	if base, ok := apiClient.(*client.Client); ok && versions.LessThan(base.ClientVersion(), "1.44") {
+		legacy, err := sharedDocker.LegacyMACClient(base, nil)
+		base.Close()
+		if err != nil {
+			if tlsFiles != nil {
+				tlsFiles.Cleanup(s.log)
+			}
+			return nil, nil, nil, err
+		}
+		apiClient = legacy
 	}
 
 	if err := cli.Initialize(opts, dockercli.WithAPIClient(apiClient)); err != nil {

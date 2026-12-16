@@ -3,12 +3,12 @@
 package update
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"testing"
 	"time"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -29,13 +29,16 @@ func (e *lifecycleEnv) createWithMAC(suffix, netName, mac string, unhealthy bool
 	}
 	endpoint := &network.EndpointSettings{}
 	endpoint.MacAddress = mustMAC(mac)
-	create := e.cli.ContainerCreate
+	creator := e.cli
 	if e.legacyAPI() && mac != "" {
-		create = func(ctx context.Context, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
-			return createWithTopLevelMAC(ctx, e.cli, opts, mustMAC(mac))
+		legacy, err := sharedDocker.LegacyMACClient(e.cli, nil)
+		if err != nil {
+			e.t.Fatal(err)
 		}
+		defer legacy.Close()
+		creator = legacy
 	}
-	resp, err := create(e.ctx, client.ContainerCreateOptions{
+	resp, err := creator.ContainerCreate(e.ctx, client.ContainerCreateOptions{
 		Config: cfg,
 		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(netName)},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{netName: endpoint}},

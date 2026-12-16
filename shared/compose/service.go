@@ -17,6 +17,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/compose-spec/compose-go/v2/types"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
@@ -303,7 +304,24 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 		s.logInfo("Configuring remote Docker host", logrus.Fields{"host": req.DockerHost})
 	}
 
-	if err := cli.Initialize(opts); err != nil {
+	// Built here rather than by Initialize, whose lazy client exits the process on failure.
+	apiClient, err := dockercli.NewAPIClientFromFlags(opts, cli.ConfigFile())
+	if err != nil {
+		if tlsFiles != nil {
+			tlsFiles.Cleanup(s.log)
+		}
+		return nil, nil, nil, fmt.Errorf("failed to create Docker client: %w", err)
+	}
+	if err := sharedDocker.NegotiateAPIVersion(ctx, apiClient); err != nil {
+		apiClient.Close()
+		if tlsFiles != nil {
+			tlsFiles.Cleanup(s.log)
+		}
+		return nil, nil, nil, err
+	}
+
+	if err := cli.Initialize(opts, dockercli.WithAPIClient(apiClient)); err != nil {
+		apiClient.Close()
 		if tlsFiles != nil {
 			tlsFiles.Cleanup(s.log)
 		}

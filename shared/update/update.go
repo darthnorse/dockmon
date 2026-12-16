@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/registry"
@@ -50,6 +51,10 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	}
 	if req.HealthTimeout == 0 {
 		req.HealthTimeout = 120
+	}
+
+	if err := sharedDocker.NegotiateAPIVersion(ctx, u.cli); err != nil {
+		return u.failResult(containerID, err)
 	}
 
 	// Step 1: Pull new image with layer progress

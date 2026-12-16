@@ -2,8 +2,12 @@ package compose
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
@@ -154,11 +158,8 @@ func TestDockerCLI_InitializeWithRemoteHost(t *testing.T) {
 	assert.Contains(t, dockerClient.DaemonHost(), "10.0.0.1:2376")
 }
 
-func TestCreateComposeService_NoDockerDaemon(t *testing.T) {
-	// End-to-end test of createComposeService with registry credentials.
-	// Uses a Unix socket that doesn't exist, so Initialize succeeds but
-	// any actual Docker API call would fail. This tests the full setup
-	// path without needing a running daemon.
+func TestCreateComposeService_RegistryCredentials(t *testing.T) {
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
 	svc := newTestService()
 
 	req := DeployRequest{
@@ -206,7 +207,7 @@ func TestCreateComposeService_NoDockerDaemon(t *testing.T) {
 }
 
 func TestCreateComposeService_NoCreds(t *testing.T) {
-	// Verify createComposeService works without registry credentials.
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
 	svc := newTestService()
 
 	req := DeployRequest{
@@ -223,13 +224,13 @@ func TestCreateComposeService_NoCreds(t *testing.T) {
 }
 
 func TestCreateComposeService_RemoteHost(t *testing.T) {
-	// Verify createComposeService configures remote Docker host correctly.
+	daemon := newFakeDaemon(t)
 	svc := newTestService()
 
 	req := DeployRequest{
 		DeploymentID: "test-deploy",
 		ProjectName:  "test-project",
-		DockerHost:   "tcp://192.168.1.50:2376",
+		DockerHost:   daemon.host(),
 	}
 
 	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
@@ -239,12 +240,37 @@ func TestCreateComposeService_RemoteHost(t *testing.T) {
 	assert.Nil(t, tlsFiles, "TLS files should be nil when no certs provided")
 	defer cli.Client().Close()
 
-	// Verify remote host was configured
-	assert.Contains(t, cli.Client().DaemonHost(), "192.168.1.50:2376")
+	assert.Equal(t, daemon.host(), cli.Client().DaemonHost())
+	assert.Equal(t, fakeDaemonAPIVersion, cli.Client().ClientVersion(), "the client is negotiated before compose uses it")
+}
+
+func TestCreateComposeService_EngineBelowMinimumAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", "1.39")
+		_, _ = io.WriteString(w, "OK")
+	}))
+	t.Cleanup(srv.Close)
+
+	_, _, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		DockerHost:   "tcp://" + srv.Listener.Addr().String(),
+	})
+	require.ErrorIs(t, err, sharedDocker.ErrEngineTooOld)
+}
+
+func TestCreateComposeService_UnreachableDaemon(t *testing.T) {
+	_, _, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		DockerHost:   "tcp://127.0.0.1:1",
+	})
+	require.Error(t, err)
 }
 
 func TestCreateComposeService_KeepsAmbientCredentialHelpers(t *testing.T) {
 	writeDockerConfig(t, `{"credsStore":"desktop","credHelpers":{"registry.example:5000":"ecr-login"}}`)
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
 	svc := newTestService()
 
 	_, cli, _, err := svc.createComposeService(context.Background(), DeployRequest{

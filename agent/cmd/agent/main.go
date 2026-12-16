@@ -12,6 +12,7 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/client"
 	"github.com/darthnorse/dockmon-agent/internal/config"
 	"github.com/darthnorse/dockmon-agent/internal/docker"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/sirupsen/logrus"
 )
 
@@ -60,6 +61,10 @@ func main() {
 		log.WithError(err).Fatal("Failed to create Docker client")
 	}
 	defer dockerClient.Close()
+
+	if err := sharedDocker.NegotiateAPIVersion(ctx, dockerClient.RawClient()); err != nil {
+		log.WithError(err).Fatal("Failed to connect to Docker")
+	}
 
 	// Get Docker engine ID
 	engineID, err := dockerClient.GetEngineID(ctx)

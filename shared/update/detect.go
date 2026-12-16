@@ -3,10 +3,11 @@ package update
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -26,18 +27,15 @@ func DetectOptions(ctx context.Context, cli *client.Client, log *logrus.Logger) 
 		log.Info("Detected Podman runtime - will apply compatibility fixes")
 	}
 
-	// Detect API version for networking_config support
-	supportsNetworkingConfig, err := detectNetworkingConfigSupport(ctx, cli)
-	if err != nil {
-		log.WithError(err).Warn("Failed to detect API version, assuming legacy mode")
-	}
-	options.SupportsNetworkingConfig = supportsNetworkingConfig
-
-	apiVersion, _ := getAPIVersion(ctx, cli)
-	if supportsNetworkingConfig {
-		log.Infof("Docker API %s supports networking_config at creation", apiVersion)
+	if err := sharedDocker.NegotiateAPIVersion(ctx, cli); err != nil {
+		log.WithError(err).Warn("Failed to negotiate the Docker API version, assuming legacy mode")
 	} else {
-		log.Infof("Docker API %s requires manual network connection (legacy mode)", apiVersion)
+		options.SupportsNetworkingConfig = versions.GreaterThanOrEqualTo(cli.ClientVersion(), "1.44")
+	}
+	if options.SupportsNetworkingConfig {
+		log.Infof("Docker API %s supports networking_config at creation", cli.ClientVersion())
+	} else {
+		log.Infof("Docker API %s requires manual network connection (legacy mode)", cli.ClientVersion())
 	}
 
 	return options
@@ -69,44 +67,4 @@ func detectPodman(ctx context.Context, cli *client.Client) (bool, error) {
 	}
 
 	return false, nil
-}
-
-// detectNetworkingConfigSupport returns true if API >= 1.44 (can set network at creation).
-func detectNetworkingConfigSupport(ctx context.Context, cli *client.Client) (bool, error) {
-	apiVersion, err := getAPIVersion(ctx, cli)
-	if err != nil {
-		return false, err
-	}
-
-	// Parse version string (e.g., "1.44" -> major=1, minor=44)
-	parts := strings.Split(apiVersion, ".")
-	if len(parts) < 2 {
-		return false, fmt.Errorf("invalid API version format: %s", apiVersion)
-	}
-
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return false, fmt.Errorf("invalid major version: %s", parts[0])
-	}
-
-	minor, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return false, fmt.Errorf("invalid minor version: %s", parts[1])
-	}
-
-	// API >= 1.44 supports networking_config at creation
-	if major > 1 || (major == 1 && minor >= 44) {
-		return true, nil
-	}
-
-	return false, nil
-}
-
-// getAPIVersion returns the Docker API version string.
-func getAPIVersion(ctx context.Context, cli *client.Client) (string, error) {
-	version, err := cli.ServerVersion(ctx, client.ServerVersionOptions{})
-	if err != nil {
-		return "", fmt.Errorf("failed to get server version: %w", err)
-	}
-	return version.APIVersion, nil
 }

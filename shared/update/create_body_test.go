@@ -41,6 +41,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 
 	switch {
+	case path == "/_ping":
+		io.WriteString(w, "OK")
 	case r.Method == http.MethodPost && path == "/images/create":
 		io.WriteString(w, `{"status":"Pull complete"}`+"\n")
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/images/") && strings.HasSuffix(path, "/json"):
@@ -331,5 +333,37 @@ func TestCreateBody_ConfiguredMACIsSentTopLevelBelowAPI144AndOnTheEndpointFrom14
 				assertJSONField(t, d.createBody, mac, "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
 			}
 		})
+	}
+}
+
+func TestUpdate_EngineBelowMinimumAPIFailsBeforeAnyChange(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.Header().Set("Api-Version", "1.39")
+		if strings.HasSuffix(r.URL.Path, "/_ping") {
+			io.WriteString(w, "OK")
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"message":"client version 1.57 is too new"}`)
+	}))
+	t.Cleanup(server.Close)
+	cli, err := client.New(client.WithHost(server.URL), client.WithHTTPClient(server.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	result := NewUpdater(cli, log, UpdaterOptions{}).Update(context.Background(), UpdateRequest{ContainerID: fakeOldID, NewImage: "app:2"})
+
+	if result.Success || !strings.Contains(result.Error, "too old") || !strings.Contains(result.Error, "1.39") {
+		t.Fatalf("result: success=%v error=%q", result.Success, result.Error)
+	}
+	for _, r := range requests {
+		if !strings.HasSuffix(r, "/_ping") {
+			t.Errorf("request after a failed negotiation: %s", r)
+		}
 	}
 }

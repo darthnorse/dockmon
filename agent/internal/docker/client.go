@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,10 +37,8 @@ type Client struct {
 	log *logrus.Logger
 
 	// Cached values for efficiency - detected once, reused
-	isPodmanCache   *bool  // Podman detection result
-	podmanMu        sync.Mutex
-	apiVersionCache string // Docker API version
-	apiVersionMu    sync.Mutex
+	isPodmanCache *bool // Podman detection result
+	podmanMu      sync.Mutex
 
 	// startedAt: container ID → last-started timestamp; seeded by the
 	// event watcher so ListContainers can skip per-container inspects.
@@ -965,60 +962,6 @@ func (c *Client) CreateContainerWithNetwork(
 		return "", fmt.Errorf("failed to create container: %w", err)
 	}
 	return resp.ID, nil
-}
-
-// GetAPIVersion returns the Docker API version string (e.g., "1.44").
-// Result is cached after first call for efficiency.
-func (c *Client) GetAPIVersion(ctx context.Context) (string, error) {
-	c.apiVersionMu.Lock()
-	defer c.apiVersionMu.Unlock()
-
-	// Return cached result if available
-	if c.apiVersionCache != "" {
-		return c.apiVersionCache, nil
-	}
-
-	version, err := c.cli.ServerVersion(ctx, client.ServerVersionOptions{})
-	if err != nil {
-		return "", fmt.Errorf("failed to get server version: %w", err)
-	}
-
-	c.apiVersionCache = version.APIVersion
-	return c.apiVersionCache, nil
-}
-
-// SupportsNetworkingConfig returns true if the Docker API supports
-// networking_config at container creation (API >= 1.44).
-// This determines whether static IPs can be set at creation or require
-// manual network connection post-creation.
-func (c *Client) SupportsNetworkingConfig(ctx context.Context) (bool, error) {
-	apiVersion, err := c.GetAPIVersion(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	// Parse version string (e.g., "1.44" -> major=1, minor=44)
-	parts := strings.Split(apiVersion, ".")
-	if len(parts) < 2 {
-		return false, fmt.Errorf("invalid API version format: %s", apiVersion)
-	}
-
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return false, fmt.Errorf("invalid major version: %s", parts[0])
-	}
-
-	minor, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return false, fmt.Errorf("invalid minor version: %s", parts[1])
-	}
-
-	// API >= 1.44 supports networking_config at creation
-	if major > 1 || (major == 1 && minor >= 44) {
-		return true, nil
-	}
-
-	return false, nil
 }
 
 // parseContainerIDFromCgroup extracts container ID from /proc/self/cgroup

@@ -33,10 +33,11 @@ const (
 // alpine:3.18 to it as base:1. The registry is localhost from the daemon's side, so no TLS.
 func startAuthRegistry(t *testing.T, ctx context.Context, cli *client.Client) string {
 	t.Helper()
-	pull, err := cli.ImagePull(ctx, "registry:2", client.ImagePullOptions{})
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, pull)
-	pull.Close()
+	for _, ref := range []string{"registry:2", "alpine:3.18"} {
+		pull, err := cli.ImagePull(ctx, ref, client.ImagePullOptions{})
+		require.NoError(t, err)
+		require.NoError(t, pull.Wait(ctx), "pull %s", ref)
+	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(buildTestPassword), bcrypt.DefaultCost)
 	require.NoError(t, err)

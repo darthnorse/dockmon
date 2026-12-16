@@ -60,10 +60,7 @@ func (sm *StreamManager) AddDockerHost(hostID, hostName, hostAddress, tlsCACert,
 		strings.HasPrefix(hostAddress, "unix:///run/user/")
 
 	if isLocalSocket {
-		// Local Docker/Podman socket - use FromEnv to auto-detect
-		cli, err = client.NewClientWithOpts(
-			client.FromEnv,
-		)
+		cli, err = dockerpkg.CreateLocalClient()
 	} else {
 		// Remote Docker host - use shared package with TLS support
 		cli, err = dockerpkg.CreateRemoteClient(hostAddress, tlsCACert, tlsCert, tlsKey)

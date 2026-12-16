@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -309,7 +310,7 @@ func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPI
 	}
 	mac := ec.MacAddress
 	mode := string(ec.HostConfig.NetworkMode)
-	if len(mac) == 0 || versions.LessThan(clientAPIVersion, "1.44") ||
+	if len(mac) == 0 || versions.LessThan(clientAPIVersion, sharedDocker.FirstAPIWithEndpointMAC) ||
 		mode == "" || mode == "host" || mode == "none" || strings.HasPrefix(mode, "container:") {
 		return sent
 	}

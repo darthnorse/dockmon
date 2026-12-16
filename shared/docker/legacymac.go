@@ -44,6 +44,9 @@ func PinnedClient(cli *client.Client, apiVersion string, wrap func(http.RoundTri
 	return pinned, nil
 }
 
+// FirstAPIWithEndpointMAC is the first API version whose create honours a MAC on an endpoint.
+const FirstAPIWithEndpointMAC = "1.44"
+
 // LegacyMACClient returns a client for a daemon below API 1.44, which ignores endpoint MACs and
 // reads only the top-level MacAddress that the typed API no longer has. Its create requests carry
 // mac there or, when mac is nil, the MAC of the endpoint on the network HostConfig.NetworkMode

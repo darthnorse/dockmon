@@ -270,7 +270,18 @@ func (s *Service) Teardown(ctx context.Context, req DeployRequest) *DeployResult
 // If registry credentials are provided, they are configured on the CLI
 // so that compose can authenticate when pulling images from private registries.
 // For remote Docker hosts, TLS certs are written to temp files (cleaned up by caller).
-func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (api.Compose, *dockercli.DockerCli, *TLSFiles, error) {
+func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (_ api.Compose, _ *dockercli.DockerCli, _ *TLSFiles, err error) {
+	var tlsFiles *TLSFiles
+	var apiClient client.APIClient
+	defer func() {
+		if err != nil {
+			if apiClient != nil {
+				apiClient.Close()
+			}
+			tlsFiles.Cleanup(s.log)
+		}
+	}()
+
 	cli, err := dockercli.NewDockerCli(
 		dockercli.WithOutputStream(os.Stdout),
 		dockercli.WithErrorStream(os.Stderr),
@@ -282,7 +293,6 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 	opts := flags.NewClientOptions()
 
 	// Configure remote Docker host if specified
-	var tlsFiles *TLSFiles
 	if req.DockerHost != "" {
 		opts.Hosts = []string{req.DockerHost}
 
@@ -306,37 +316,23 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 	}
 
 	// Built here rather than by Initialize, whose lazy client exits the process on failure.
-	apiClient, err := dockercli.NewAPIClientFromFlags(opts, cli.ConfigFile())
+	apiClient, err = dockercli.NewAPIClientFromFlags(opts, cli.ConfigFile())
 	if err != nil {
-		if tlsFiles != nil {
-			tlsFiles.Cleanup(s.log)
-		}
 		return nil, nil, nil, fmt.Errorf("failed to create Docker client: %w", err)
 	}
 	if err := sharedDocker.NegotiateAPIVersion(ctx, apiClient); err != nil {
-		apiClient.Close()
-		if tlsFiles != nil {
-			tlsFiles.Cleanup(s.log)
-		}
 		return nil, nil, nil, err
 	}
-	if base, ok := apiClient.(*client.Client); ok && versions.LessThan(base.ClientVersion(), "1.44") {
+	if base, ok := apiClient.(*client.Client); ok && versions.LessThan(base.ClientVersion(), sharedDocker.FirstAPIWithEndpointMAC) {
 		legacy, err := sharedDocker.LegacyMACClient(base, nil)
-		base.Close()
 		if err != nil {
-			if tlsFiles != nil {
-				tlsFiles.Cleanup(s.log)
-			}
 			return nil, nil, nil, err
 		}
+		base.Close()
 		apiClient = legacy
 	}
 
 	if err := cli.Initialize(opts, dockercli.WithAPIClient(apiClient)); err != nil {
-		apiClient.Close()
-		if tlsFiles != nil {
-			tlsFiles.Cleanup(s.log)
-		}
 		return nil, nil, nil, fmt.Errorf("failed to initialize Docker CLI: %w", err)
 	}
 
@@ -370,9 +366,6 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 
 	composeService, err := compose.NewComposeService(cli)
 	if err != nil {
-		if tlsFiles != nil {
-			tlsFiles.Cleanup(s.log)
-		}
 		return nil, nil, nil, fmt.Errorf("failed to create compose service: %w", err)
 	}
 	return composeService, cli, tlsFiles, nil
@@ -700,11 +693,14 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		Message:  "Building images (if needed)...",
 	})
 
-	if err := buildWithCLIConfig(cli.ConfigFile(), func() error {
-		return composeService.Build(ctx, project, api.BuildOptions{})
-	}); err != nil {
-		s.logError("Compose build failed", err, nil)
-		return s.failResult(req.DeploymentID, fmt.Sprintf("Compose build failed: %v", err))
+	// Image-only deploys skip the build so they never wait on another deploy's build.
+	if len(project.ServicesWithBuild()) > 0 {
+		if err := buildWithCLIConfig(cli.ConfigFile(), func() error {
+			return composeService.Build(ctx, project, api.BuildOptions{})
+		}); err != nil {
+			s.logError("Compose build failed", err, nil)
+			return s.failResult(req.DeploymentID, fmt.Sprintf("Compose build failed: %v", err))
+		}
 	}
 
 	s.sendProgress(ProgressEvent{

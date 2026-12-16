@@ -110,7 +110,7 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	// Step 5: Extract and transform config using struct copy
 	mac, err := readConfiguredMAC(ctx, u.cli, oldContainerResult)
 	if err != nil {
-		u.log.WithError(err).Warn("Cannot read the configured MAC address, Docker will assign one")
+		return u.failResult(containerID, fmt.Errorf("read the configured MAC address: %w", err))
 	}
 	extractedConfig, err := ExtractConfig(ctx, u.cli, u.log, &oldContainer, mac, newImage, oldImageLabels, newImageLabels, oldImageEnv, u.options.IsPodman)
 	if err != nil {
@@ -137,7 +137,7 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 		Name:             containerName,
 	}
 	var newContainerResp client.ContainerCreateResult
-	if len(extractedConfig.MacAddress) > 0 && versions.LessThan(u.cli.ClientVersion(), "1.44") {
+	if len(extractedConfig.MacAddress) > 0 && versions.LessThan(u.cli.ClientVersion(), sharedDocker.FirstAPIWithEndpointMAC) {
 		newContainerResp, err = u.createWithLegacyMAC(ctx, createOpts, extractedConfig.MacAddress)
 	} else {
 		newContainerResp, err = u.cli.ContainerCreate(ctx, createOpts)

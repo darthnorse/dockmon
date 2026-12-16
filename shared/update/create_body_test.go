@@ -27,6 +27,8 @@ var apiVersionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
 type fakeDaemon struct {
 	t          *testing.T
 	oldInspect string
+	// failPinnedInspect fails the API 1.51 inspect that reads the configured MAC.
+	failPinnedInspect bool
 
 	mu         sync.Mutex
 	createBody map[string]any
@@ -41,6 +43,9 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 
 	switch {
+	case d.failPinnedInspect && r.URL.Path == "/v1.51/containers/"+fakeOldID+"/json":
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, `{"message":"boom"}`)
 	case path == "/_ping":
 		io.WriteString(w, "OK")
 	case r.Method == http.MethodPost && path == "/images/create":
@@ -107,9 +112,12 @@ func runUpdateAgainstFake(t *testing.T, apiVersion, oldInspect string) *fakeDaem
 	return d
 }
 
-func updateAgainstFake(t *testing.T, apiVersion, oldInspect string) (*fakeDaemon, *UpdateResult) {
+func updateAgainstFake(t *testing.T, apiVersion, oldInspect string, opts ...func(*fakeDaemon)) (*fakeDaemon, *UpdateResult) {
 	t.Helper()
 	d := &fakeDaemon{t: t, oldInspect: oldInspect, connects: map[string]map[string]any{}, endpoints: map[string]json.RawMessage{}}
+	for _, opt := range opts {
+		opt(d)
+	}
 	server := httptest.NewServer(d)
 	t.Cleanup(server.Close)
 
@@ -333,6 +341,20 @@ func TestCreateBody_ConfiguredMACIsSentTopLevelBelowAPI144AndOnTheEndpointFrom14
 				assertJSONField(t, d.createBody, mac, "NetworkingConfig", "EndpointsConfig", "lan", "MacAddress")
 			}
 		})
+	}
+}
+
+func TestUpdate_UnreadableConfiguredMACFailsBeforeAnyChange(t *testing.T) {
+	d, result := updateAgainstFake(t, "1.52", inspectJSON("lan", `{}`, `{"lan":{"NetworkID":"n1"}}`),
+		func(d *fakeDaemon) { d.failPinnedInspect = true })
+
+	if result.Success || !strings.Contains(result.Error, "MAC") {
+		t.Fatalf("want a MAC read failure, got success=%v error=%q", result.Success, result.Error)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.createBody != nil {
+		t.Error("a create request reached the daemon")
 	}
 }
 

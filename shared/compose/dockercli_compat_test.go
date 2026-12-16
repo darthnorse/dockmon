@@ -185,7 +185,7 @@ func TestCreateComposeService_RegistryCredentials(t *testing.T) {
 		},
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
@@ -221,7 +221,7 @@ func TestCreateComposeService_NoCreds(t *testing.T) {
 		ProjectName:  "test-project",
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
@@ -239,7 +239,7 @@ func TestCreateComposeService_RemoteHost(t *testing.T) {
 		DockerHost:   daemon.host(),
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
@@ -261,7 +261,7 @@ func TestCreateComposeService_EngineBelowMinimumAPI(t *testing.T) {
 		DeploymentID: "test-deploy",
 		ProjectName:  "test-project",
 		DockerHost:   "tcp://" + srv.Listener.Addr().String(),
-	})
+	}, nil)
 	require.ErrorIs(t, err, sharedDocker.ErrEngineTooOld)
 }
 
@@ -270,7 +270,7 @@ func TestCreateComposeService_UnreachableDaemon(t *testing.T) {
 		DeploymentID: "test-deploy",
 		ProjectName:  "test-project",
 		DockerHost:   "tcp://127.0.0.1:1",
-	})
+	}, nil)
 	require.Error(t, err)
 }
 
@@ -285,7 +285,7 @@ func TestCreateComposeService_KeepsAmbientCredentialHelpers(t *testing.T) {
 		RegistryCredentials: []RegistryCredential{
 			{RegistryURL: "registry.example:5000", Username: "u", Password: "p"},
 		},
-	})
+	}, nil)
 	require.NoError(t, err)
 	defer cli.Client().Close()
 
@@ -318,7 +318,7 @@ func TestCreateComposeService_LegacyEngineGetsTheTopLevelMAC(t *testing.T) {
 				DeploymentID: "test-deploy",
 				ProjectName:  "test-project",
 				DockerHost:   "tcp://" + srv.Listener.Addr().String(),
-			})
+			}, nil)
 			require.NoError(t, err)
 			defer cli.Client().Close()
 

@@ -270,7 +270,7 @@ func (s *Service) Teardown(ctx context.Context, req DeployRequest) *DeployResult
 // If registry credentials are provided, they are configured on the CLI
 // so that compose can authenticate when pulling images from private registries.
 // For remote Docker hosts, TLS certs are written to temp files (cleaned up by caller).
-func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (_ api.Compose, _ *dockercli.DockerCli, _ *TLSFiles, err error) {
+func (s *Service) createComposeService(ctx context.Context, req DeployRequest, project *types.Project) (_ api.Compose, _ *dockercli.DockerCli, _ *TLSFiles, err error) {
 	var tlsFiles *TLSFiles
 	var apiClient client.APIClient
 	defer func() {
@@ -324,7 +324,11 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 		return nil, nil, nil, err
 	}
 	if base, ok := apiClient.(*client.Client); ok && versions.LessThan(base.ClientVersion(), sharedDocker.FirstAPIWithEndpointMAC) {
-		legacy, err := sharedDocker.LegacyMACClient(base, nil)
+		macs, err := serviceMACs(project)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		legacy, err := sharedDocker.LegacyMACClient(base, nil, macs)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -600,13 +604,6 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		Message:  "Parsing compose file...",
 	})
 
-	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req)
-	if err != nil {
-		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
-	}
-	defer cli.Client().Close()
-	defer tlsFiles.Cleanup(s.log)
-
 	// Compute host-side working directory for bind mount resolution.
 	// Only applies for local Docker engines — for mTLS remote hosts the
 	// engine is on a different machine, so host paths are meaningless.
@@ -634,6 +631,13 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 	if err != nil {
 		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to load compose project: %v", err))
 	}
+
+	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req, project)
+	if err != nil {
+		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
+	}
+	defer cli.Client().Close()
+	defer tlsFiles.Cleanup(s.log)
 
 	// Defensive check: if we attempted a rewrite but a bind source is still
 	// rooted at the container-internal stacks dir, the Docker daemon will
@@ -782,7 +786,7 @@ func (s *Service) runComposeDown(ctx context.Context, req DeployRequest, compose
 		Message:  fmt.Sprintf("Stopping stack: %s", req.ProjectName),
 	})
 
-	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req)
+	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req, nil)
 	if err != nil {
 		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
 	}

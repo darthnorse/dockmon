@@ -600,7 +600,7 @@ func withDependentsNotRecovered(result *UpdateResult, names []string) *UpdateRes
 // createWithLegacyMAC creates the container on a daemon below API 1.44, which reads the MAC only
 // from the top-level field.
 func (u *Updater) createWithLegacyMAC(ctx context.Context, opts client.ContainerCreateOptions, mac network.HardwareAddr) (client.ContainerCreateResult, error) {
-	legacy, err := sharedDocker.LegacyMACClient(u.cli, mac)
+	legacy, err := sharedDocker.LegacyMACClient(u.cli, mac, nil)
 	if err != nil {
 		return client.ContainerCreateResult{}, err
 	}

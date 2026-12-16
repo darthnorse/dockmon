@@ -77,7 +77,7 @@ func legacyClient(t *testing.T, rec *createRecorder, mac network.HardwareAddr) *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { base.Close() })
-	legacy, err := LegacyMACClient(base, mac)
+	legacy, err := LegacyMACClient(base, mac, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +168,31 @@ func TestLegacyMACClient_NoMACLeavesTheBodyAlone(t *testing.T) {
 				t.Errorf("top-level MacAddress = %q, want none", mac)
 			}
 		})
+	}
+}
+
+func TestLegacyMACClient_FallsBackToTheComposeServiceMAC(t *testing.T) {
+	rec := newCreateRecorder(t)
+	base, err := client.New(client.WithHost(rec.host), client.WithAPIVersion("1.43"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	legacy, err := LegacyMACClient(base, nil, map[string]network.HardwareAddr{"web": mustMAC(t, "02:42:ac:11:00:bb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+
+	_, err = legacy.ContainerCreate(context.Background(), client.ContainerCreateOptions{
+		Config:     &container.Config{Image: "app:1", Labels: map[string]string{"com.docker.compose.service": "web"}},
+		HostConfig: &container.HostConfig{NetworkMode: "bridge"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mac, _ := topLevelMAC(t, rec.only(t)); mac != "02:42:ac:11:00:bb" {
+		t.Errorf("top-level MacAddress = %q", mac)
 	}
 }
 

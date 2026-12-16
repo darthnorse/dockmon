@@ -31,7 +31,7 @@ func (e *lifecycleEnv) createWithMAC(suffix, netName, mac string, unhealthy bool
 	endpoint.MacAddress = mustMAC(mac)
 	creator := e.cli
 	if e.legacyAPI() && mac != "" {
-		legacy, err := sharedDocker.LegacyMACClient(e.cli, nil)
+		legacy, err := sharedDocker.LegacyMACClient(e.cli, nil, nil)
 		if err != nil {
 			e.t.Fatal(err)
 		}

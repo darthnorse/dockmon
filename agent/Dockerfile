@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates

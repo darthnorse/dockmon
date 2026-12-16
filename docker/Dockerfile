@@ -89,6 +89,8 @@ WORKDIR /app
 # Copy Go service binaries from builder
 COPY --from=go-builder /build/stats-service/stats-service /usr/local/bin/stats-service
 COPY --from=go-builder /build/compose-service/compose-service /usr/local/bin/compose-service
+# compose builds through the buildx bake plugin; without it compose falls back to the classic builder.
+COPY --from=docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 /buildx /usr/libexec/docker/cli-plugins/docker-buildx
 RUN chmod +x /usr/local/bin/stats-service /usr/local/bin/compose-service
 
 # Upgrade pip to latest version for security fixes

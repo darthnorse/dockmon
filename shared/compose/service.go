@@ -700,7 +700,9 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		Message:  "Building images (if needed)...",
 	})
 
-	if err := composeService.Build(ctx, project, api.BuildOptions{}); err != nil {
+	if err := buildWithCLIConfig(cli.ConfigFile(), func() error {
+		return composeService.Build(ctx, project, api.BuildOptions{})
+	}); err != nil {
 		s.logError("Compose build failed", err, nil)
 		return s.failResult(req.DeploymentID, fmt.Sprintf("Compose build failed: %v", err))
 	}

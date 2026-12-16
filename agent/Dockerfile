@@ -51,6 +51,8 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /build/dockmon-agent /app/dockmon-agent
+# compose builds through the buildx bake plugin; without it compose falls back to the classic builder.
+COPY --from=docker/buildx-bin:0.39.1@sha256:65035f720fc63f266620394a62edcde2318b3611ceb50b77af984578d011a0d6 /buildx /usr/libexec/docker/cli-plugins/docker-buildx
 
 # Create entrypoint script that fixes permissions then drops to agent user
 RUN echo '#!/bin/sh' > /entrypoint.sh && \

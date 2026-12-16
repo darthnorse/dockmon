@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -47,13 +48,15 @@ func clientCertPEM(t *testing.T) (certPEM, keyPEM string) {
 func TestRemoteClient_HTTPSchemeHostsKeepTLSOnPinnedClients(t *testing.T) {
 	var mu sync.Mutex
 	var paths []string
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
 		w.Header().Set("Api-Version", "1.52")
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.RequireAnyClientCert}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
 	certPEM, keyPEM := clientCertPEM(t)

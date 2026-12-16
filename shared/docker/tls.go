@@ -12,20 +12,6 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// CreateTLSClient creates a Docker client with TLS configuration from PEM-encoded certificates
-// This is the proven, battle-tested TLS configuration from stats-service
-func CreateTLSClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client.Client, error) {
-	tlsOpt, err := createTLSOption(caCertPEM, certPEM, keyPEM)
-	if err != nil {
-		return nil, err
-	}
-
-	return client.NewClientWithOpts(
-		client.WithHost(daemonHost(hostAddress)),
-		tlsOpt,
-	)
-}
-
 func createTLSOption(caCertPEM, certPEM, keyPEM string) (client.Opt, error) {
 	// Parse CA certificate
 	caCertPool := x509.NewCertPool()

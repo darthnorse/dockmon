@@ -32,6 +32,7 @@ type fakeDaemon struct {
 
 	mu         sync.Mutex
 	createBody map[string]any
+	mutations  []string
 	connects   map[string]map[string]any
 	endpoints  map[string]json.RawMessage
 }
@@ -87,8 +88,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.endpoints[name] = raw.EndpointConfig
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodPost && (strings.HasSuffix(path, "/stop") || strings.HasSuffix(path, "/rename") || strings.HasSuffix(path, "/start")):
+		d.mutations = append(d.mutations, r.Method+" "+path)
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, "/containers/"):
+		d.mutations = append(d.mutations, r.Method+" "+path)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		d.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -344,7 +347,7 @@ func TestCreateBody_ConfiguredMACIsSentTopLevelBelowAPI144AndOnTheEndpointFrom14
 	}
 }
 
-func TestUpdate_UnreadableConfiguredMACFailsBeforeAnyChange(t *testing.T) {
+func TestUpdate_UnreadableConfiguredMACFailsBeforeAnyContainerChange(t *testing.T) {
 	d, result := updateAgainstFake(t, "1.52", inspectJSON("lan", `{}`, `{"lan":{"NetworkID":"n1"}}`),
 		func(d *fakeDaemon) { d.failPinnedInspect = true })
 
@@ -353,8 +356,8 @@ func TestUpdate_UnreadableConfiguredMACFailsBeforeAnyChange(t *testing.T) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.createBody != nil {
-		t.Error("a create request reached the daemon")
+	if d.createBody != nil || len(d.mutations) > 0 {
+		t.Errorf("the container was changed: create=%v mutations=%v", d.createBody != nil, d.mutations)
 	}
 }
 

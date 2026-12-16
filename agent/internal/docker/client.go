@@ -37,7 +37,7 @@ type Client struct {
 	log *logrus.Logger
 
 	// Cached values for efficiency - detected once, reused
-	isPodmanCache *bool // Podman detection result
+	isPodmanCache *bool
 	podmanMu      sync.Mutex
 
 	// startedAt: container ID → last-started timestamp; seeded by the

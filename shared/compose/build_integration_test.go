@@ -19,6 +19,7 @@ import (
 	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -145,4 +146,49 @@ func TestIntegration_BuildUsesBuildKitAndDeployCredentials(t *testing.T) {
 	defer logs.Close()
 	out, _ := io.ReadAll(logs)
 	require.Contains(t, string(out), "built-with-buildkit")
+}
+
+// docker compose tolerates a failed pull of an image the project builds.
+func TestIntegration_PullSkipsFailuresForImagesTheProjectBuilds(t *testing.T) {
+	ctx := context.Background()
+	cli, err := sharedDocker.CreateLocalClient()
+	require.NoError(t, err)
+	defer cli.Close()
+	require.NoError(t, sharedDocker.NegotiateAPIVersion(ctx, cli), "daemon preflight")
+
+	project := fmt.Sprintf("dockmon-buildpull-%d", time.Now().UnixNano())
+	image := project + "-local:1"
+	req := DeployRequest{
+		DeploymentID: project,
+		ProjectName:  project,
+		Action:       "up",
+		StacksDir:    t.TempDir(),
+		PullImages:   true,
+		ComposeYAML: `services:
+  app:
+    image: ` + image + `
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM alpine:3.18
+        RUN echo built > /built
+    command: ["sleep", "600"]
+  sidecar:
+    image: ` + image + `
+    command: ["sleep", "600"]
+`,
+	}
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	svc := NewService(cli, log)
+	t.Cleanup(func() {
+		down := req
+		down.RemoveVolumes = true
+		svc.Teardown(context.Background(), down)
+		_, _ = cli.ImageRemove(context.Background(), image, client.ImageRemoveOptions{Force: true})
+	})
+
+	result := svc.Deploy(ctx, req)
+	require.True(t, result.Success, "deploy: %+v", result.Error)
+	assert.Len(t, result.Services, 2)
 }

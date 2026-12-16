@@ -113,6 +113,18 @@ func healthTimeoutOrDefault(timeout int) int {
 	return timeout
 }
 
+// buildableImages returns the images a service of the project builds. docker compose ignores a
+// failed pull of such an image, since the build produces it.
+func buildableImages(project *types.Project) map[string]bool {
+	images := map[string]bool{}
+	for _, svc := range project.Services {
+		if svc.Build != nil && svc.Image != "" {
+			images[svc.Image] = true
+		}
+	}
+	return images
+}
+
 // collectServiceInfo extracts service names and image names from a compose project
 func collectServiceInfo(project *types.Project) (serviceNames, imageNames []string) {
 	serviceNames = make([]string, 0, len(project.Services))
@@ -532,7 +544,7 @@ func (s *Service) applyComposeLabels(project *types.Project) {
 }
 
 // pullProjectImages pulls images with progress reporting
-func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, credentials []RegistryCredential) error {
+func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, buildable map[string]bool, credentials []RegistryCredential) error {
 	pullMsg := fmt.Sprintf("Pulling %d image(s)...", len(imageNames))
 	if len(imageNames) <= 3 {
 		pullMsg = fmt.Sprintf("Pulling image(s): %s", strings.Join(imageNames, ", "))
@@ -543,7 +555,7 @@ func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, cr
 		Message:  pullMsg,
 	})
 
-	if err := s.pullImagesWithProgress(ctx, imageNames, credentials); err != nil {
+	if err := s.pullImagesWithProgress(ctx, imageNames, buildable, credentials); err != nil {
 		s.logError("Image pull failed", err, nil)
 		return err
 	}
@@ -665,7 +677,7 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 	})
 
 	if req.PullImages {
-		if err := s.pullProjectImages(ctx, imageNames, req.RegistryCredentials); err != nil {
+		if err := s.pullProjectImages(ctx, imageNames, buildableImages(project), req.RegistryCredentials); err != nil {
 			return s.failResult(req.DeploymentID, fmt.Sprintf("Image pull failed: %v", err))
 		}
 	}
@@ -869,7 +881,7 @@ func getRegistryFromImage(imageName string) string {
 }
 
 // pullImagesWithProgress pulls images using the Docker SDK with progress streaming.
-func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, credentials []RegistryCredential) error {
+func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, buildable map[string]bool, credentials []RegistryCredential) error {
 	authMap := s.buildRegistryAuthMap(credentials)
 
 	for _, imageName := range images {
@@ -877,6 +889,10 @@ func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, c
 			continue
 		}
 		if err := s.pullSingleImage(ctx, imageName, authMap); err != nil {
+			if buildable[imageName] && ctx.Err() == nil {
+				s.logWarn("Image pull failed, it will be built", logrus.Fields{"image": imageName, "error": err.Error()})
+				continue
+			}
 			return err
 		}
 	}

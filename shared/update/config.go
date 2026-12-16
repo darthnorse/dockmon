@@ -39,6 +39,10 @@ func ExtractConfig(
 	// STRUCT COPY - preserves ALL fields including DeviceRequests, Healthcheck, Tmpfs, etc.
 	newConfig := *inspect.Config
 	newConfig.Image = newImage
+	// Docker names a container without --hostname after its short ID; the new one gets its own.
+	if len(inspect.ID) >= 12 && newConfig.Hostname == inspect.ID[:12] {
+		newConfig.Hostname = ""
+	}
 
 	// STRUCT COPY - preserves ALL fields including DeviceRequests, Resources, etc.
 	newHostConfig := *inspect.HostConfig

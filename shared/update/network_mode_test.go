@@ -316,3 +316,19 @@ func TestDropNetworkIDAliases_KeepsANameThatIsAlsoAnIDPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractConfig_HostnameDockerAssignedIsNotCarriedOver(t *testing.T) {
+	const id = "0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123"
+	for hostname, want := range map[string]string{"0123456789ab": "", "web01": "web01"} {
+		inspect := twoStaticNetworksInspect("lan")
+		inspect.ID = id
+		inspect.Config.Hostname = hostname
+		extracted, err := ExtractConfig(context.Background(), nil, quietLogger(), inspect, nil, "traefik:v3.8", nil, nil, nil, false)
+		if err != nil {
+			t.Fatalf("ExtractConfig: %v", err)
+		}
+		if extracted.Config.Hostname != want {
+			t.Errorf("hostname %q: got %q, want %q", hostname, extracted.Config.Hostname, want)
+		}
+	}
+}

@@ -14,8 +14,8 @@ def get_app_version() -> str:
         return 'dev'
 
 
-def agent_update_available(latest: str | None, current: str | None) -> bool:
-    """True only when both versions parse and latest is newer: a dev build must not be downgraded."""
+def release_is_newer(latest: str | None, current: str | None) -> bool:
+    """True only when both versions parse and latest is newer, so a dev build is never offered a downgrade."""
     if not latest or not current:
         return False
     try:

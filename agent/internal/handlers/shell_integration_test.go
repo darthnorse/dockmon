@@ -5,6 +5,7 @@ package handlers
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"os/exec"
 	"strconv"
@@ -27,12 +28,12 @@ func dockerCLI(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestIntegration_ClosedShellLeavesNoProcesses(t *testing.T) {
+// newShellIntegration starts a uniquely named alpine container and a shell handler on the real daemon.
+func newShellIntegration(t *testing.T) (*ShellHandler, *shellEvents, string) {
+	t.Helper()
 	skipIfNoDocker(t)
-	name := "dockmon-shell-hangup-test"
-	exec.Command("docker", "rm", "-f", name).Run()
-	containerID := dockerCLI(t, "run", "-d", "--name", name, "alpine:3.18", "sleep", "600")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", name).Run() })
+	containerID := dockerCLI(t, "run", "-d", "--name", fmt.Sprintf("dockmon-shell-it-%d", time.Now().UnixNano()), "alpine:3.18", "sleep", "600")
+	t.Cleanup(func() { exec.Command("docker", "rm", "-f", containerID).Run() })
 
 	log := logrus.New()
 	log.SetOutput(io.Discard)
@@ -42,7 +43,17 @@ func TestIntegration_ClosedShellLeavesNoProcesses(t *testing.T) {
 	}
 	t.Cleanup(func() { dc.Close() })
 	events := &shellEvents{ch: make(chan types.ShellDataEvent, 256)}
-	h := NewShellHandler(dc, log, events.send)
+	return NewShellHandler(dc, log, events.send), events, containerID
+}
+
+// markedShells counts the container's processes that still carry a session marker.
+func markedShells(t *testing.T, containerID string) string {
+	t.Helper()
+	return dockerCLI(t, "exec", containerID, "sh", "-c", `grep -l DOCKMON_SHELL_SESSION= /proc/[0-9]*/environ 2>/dev/null | wc -l`)
+}
+
+func TestIntegration_ClosedShellLeavesNoProcesses(t *testing.T) {
+	h, events, containerID := newShellIntegration(t)
 	ctx := context.Background()
 
 	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "start", ContainerID: containerID, SessionID: "hangup-it"})
@@ -52,7 +63,7 @@ func TestIntegration_ClosedShellLeavesNoProcesses(t *testing.T) {
 	input := "sleep 777 &\nnohup sleep 778 >/dev/null 2>&1 &\n"
 	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "data", SessionID: "hangup-it", Data: base64.StdEncoding.EncodeToString([]byte(input))})
 
-	processes := func() string { return dockerCLI(t, "exec", name, "ps", "-o", "args") }
+	processes := func() string { return dockerCLI(t, "exec", containerID, "ps", "-o", "args") }
 	waitForProcesses := func(what string, cond func(string) bool) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
@@ -82,21 +93,7 @@ func TestIntegration_ClosedShellLeavesNoProcesses(t *testing.T) {
 }
 
 func TestIntegration_ShellClosedAtOnceLeavesNoProcesses(t *testing.T) {
-	skipIfNoDocker(t)
-	name := "dockmon-shell-hangup-race-test"
-	exec.Command("docker", "rm", "-f", name).Run()
-	containerID := dockerCLI(t, "run", "-d", "--name", name, "alpine:3.18", "sleep", "600")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", name).Run() })
-
-	log := logrus.New()
-	log.SetOutput(io.Discard)
-	dc, err := docker.NewClient(&config.Config{}, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { dc.Close() })
-	events := &shellEvents{ch: make(chan types.ShellDataEvent, 256)}
-	h := NewShellHandler(dc, log, events.send)
+	h, _, containerID := newShellIntegration(t)
 	ctx := context.Background()
 
 	for i := 0; i < 10; i++ {
@@ -105,15 +102,18 @@ func TestIntegration_ShellClosedAtOnceLeavesNoProcesses(t *testing.T) {
 		time.Sleep(time.Duration(i) * 2 * time.Millisecond)
 		h.HandleCommand(ctx, types.ShellSessionCommand{Action: "close", SessionID: id})
 	}
+	waitFor(t, "every session to submit its hang-up", func() bool {
+		h.sessionsMu.RLock()
+		defer h.sessionsMu.RUnlock()
+		return len(h.sessions) == 0
+	})
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		marked := dockerCLI(t, "exec", name, "sh", "-c", `grep -l DOCKMON_SHELL_SESSION= /proc/[0-9]*/environ 2>/dev/null | wc -l`)
-		if marked == "0" {
-			return
-		}
+	// Late shells must have had time to spawn, and the hang-up scans time to find them.
+	time.Sleep(2 * time.Second)
+	deadline := time.Now().Add(shellHangupTimeout + 2*time.Second)
+	for markedShells(t, containerID) != "0" {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s shell processes outlived their sessions", marked)
+			t.Fatalf("%s shell processes outlived their sessions", markedShells(t, containerID))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

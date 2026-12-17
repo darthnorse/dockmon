@@ -15,7 +15,7 @@ from tests.integration.api.test_host_scope_filtering import (  # noqa: F401 - fi
     unrestricted_client,
 )
 from updates import dockmon_update_checker
-from utils.version import agent_update_available
+from utils.version import release_is_newer
 
 HOST_ID = "h1"
 LATEST = "1.2.0"
@@ -79,5 +79,5 @@ class TestAgentUpdateVersionGuard:
     ("1.2.0", None, False),
     (None, "1.1.0", False),
 ])
-def test_agent_update_available(latest, current, expected):
-    assert agent_update_available(latest, current) is expected
+def test_release_is_newer(latest, current, expected):
+    assert release_is_newer(latest, current) is expected

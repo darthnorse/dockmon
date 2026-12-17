@@ -92,7 +92,7 @@ from utils.keys import make_composite_key
 from utils.encryption import encrypt_password, decrypt_password
 from utils.async_docker import async_docker_call, async_client_ping, async_client_version, async_containers_list
 from utils.base_path import get_base_path
-from utils.version import agent_update_available
+from utils.version import release_is_newer
 from utils.shell_session import hang_up_shell, shell_environment
 from utils.response_filtering import filter_container_env, filter_container_inspect_env, filter_ws_container_message, event_is_visible, selector_host_ids
 from utils.host_ips import deserialize_host_ips
@@ -1259,7 +1259,7 @@ async def get_host_agent_info(host_id: str, current_user: dict = Depends(get_cur
         settings = session.query(GlobalSettingsDB).first()
         latest_version = getattr(settings, 'latest_agent_version', None) if settings else None
 
-        update_available = agent_update_available(latest_version, agent.version)
+        update_available = release_is_newer(latest_version, agent.version)
 
         # Check deployment mode from capabilities (JSON stored as text)
         capabilities = {}
@@ -1321,7 +1321,7 @@ async def trigger_agent_update(host_id: str, request: Request, current_user: dic
         if not latest_version:
             raise HTTPException(status_code=400, detail="No latest agent version available")
 
-        if not agent_update_available(latest_version, agent.version):
+        if not release_is_newer(latest_version, agent.version):
             raise HTTPException(status_code=400, detail=f"Agent {agent.version} is not older than the latest release {latest_version}")
 
         # Get agent platform info
@@ -3500,7 +3500,7 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
             try:
                 agents = session.query(Agent).filter(Agent.status == 'online').all()
                 for agent in agents:
-                    if agent_update_available(latest_agent_version, agent.version):
+                    if release_is_newer(latest_agent_version, agent.version):
                         agents_needing_update += 1
             finally:
                 session.close()
@@ -3508,15 +3508,9 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
             logger.warning(f"Error counting agents needing updates: {e}")
 
     # Calculate update_available using semver comparison
-    update_available = False
     current_version = getattr(settings, 'app_version', '2.0.0')
     latest_version = getattr(settings, 'latest_available_version', None)
-    if latest_version:
-        try:
-            update_available = parse_version(latest_version) > parse_version(current_version)
-        except InvalidVersion:
-            # Invalid version format, default to False
-            update_available = False
+    update_available = release_is_newer(latest_version, current_version)
 
     return {
         "max_retries": settings.max_retries,

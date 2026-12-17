@@ -1,11 +1,13 @@
 """Closing a direct shell session hangs up the processes it started."""
 
+import re
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 import main as main_module
-from utils.shell_session import HANGUP_SCRIPT, hang_up_shell, shell_environment
+from utils.shell_session import HANGUP_SCRIPT, HANGUP_TIMEOUT_SECONDS, hang_up_shell, shell_environment
 
 
 def _api():
@@ -76,3 +78,17 @@ async def test_direct_session_hangs_up_its_shell_on_close(monkeypatch, attach_fa
     assert session_id
     assert hangup_create.kwargs["environment"] == {"DOCKMON_KILL_SESSION": session_id}
     client.api.exec_start.assert_called_with("exec-2", detach=True)
+
+
+AGENT_SHELL_GO = Path(__file__).resolve().parents[3] / "agent" / "internal" / "handlers" / "shell.go"
+
+
+@pytest.mark.skipif(not AGENT_SHELL_GO.exists(), reason="agent source not present")
+def test_hang_up_matches_the_agent():
+    go = AGENT_SHELL_GO.read_text()
+
+    script = re.search(r"^const shellHangupScript = `(.*)`$", go, re.M)
+    assert script and script.group(1) == HANGUP_SCRIPT
+    assert re.search(r"^const shellHangupTimeout = (\d+) \* time\.Second$", go, re.M).group(1) == str(HANGUP_TIMEOUT_SECONDS)
+    assert '"DOCKMON_SHELL_SESSION=" + session.SessionID' in go
+    assert '"DOCKMON_KILL_SESSION=" + session.SessionID' in go

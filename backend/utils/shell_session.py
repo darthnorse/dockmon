@@ -11,9 +11,9 @@ HANGUP_TIMEOUT_SECONDS = 5
 # from a second exec, found by the marker their environment inherited. The scan retries
 # because the daemon answers the attach before it spawns the shell.
 HANGUP_SCRIPT = (
-    "found=; for i in 1 2 3 4 5 6 7 8 9 10; do for p in /proc/[0-9]*; do tr '\\0' '\\n' < \"$p/environ\" 2>/dev/null"
+    "found=; i=0; while [ $i -lt 25 ]; do for p in /proc/[0-9]*; do tr '\\0' '\\n' < \"$p/environ\" 2>/dev/null"
     " | grep -qxF \"DOCKMON_SHELL_SESSION=$DOCKMON_KILL_SESSION\" && kill -HUP \"${p#/proc/}\" 2>/dev/null && found=1; done;"
-    " [ -n \"$found\" ] && break; sleep 0.2; done; true"
+    " [ -n \"$found\" ] && break; i=$((i+1)); sleep 0.2; done; true"
 )
 
 

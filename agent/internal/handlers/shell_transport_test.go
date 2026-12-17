@@ -40,9 +40,10 @@ type execDaemon struct {
 	closed    chan struct{}
 	hangups   chan execCreate
 
-	mu      sync.Mutex
-	conn    net.Conn
-	creates map[string]execCreate
+	mu          sync.Mutex
+	conn        net.Conn
+	creates     map[string]execCreate
+	hangupDelay time.Duration
 }
 
 type execCreate struct {
@@ -75,7 +76,11 @@ func newExecDaemon(t *testing.T, release chan struct{}) *execDaemon {
 			id = "hangup-" + strconv.Itoa(len(ed.creates))
 		}
 		ed.creates[id] = cfg
+		delay := ed.hangupDelay
 		ed.mu.Unlock()
+		if id != shellExecID {
+			time.Sleep(delay)
+		}
 		dockertest.WriteJSON(w, http.StatusCreated, []byte(`{"Id":"`+id+`"}`))
 	})
 	ed.Handle("POST /exec/{id}/resize", func(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +309,28 @@ func TestShellTransport_DaemonEndsShell(t *testing.T) {
 		return len(h.sessions) == 0
 	})
 	ed.expectHangup(t, "s2")
+}
+
+func TestShellTransport_CloseAllWaitsForASessionAlreadyClosing(t *testing.T) {
+	ed := newExecDaemon(t, nil)
+	ed.hangupDelay = 200 * time.Millisecond
+	h, events := newShellUnderTest(t, ed)
+	ctx := context.Background()
+
+	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "start", ContainerID: shellContainerID, SessionID: "s5"})
+	if ev := events.next(t); ev.Action != "started" {
+		t.Fatalf("%+v", ev)
+	}
+
+	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "close", SessionID: "s5"})
+	h.CloseAll()
+	select {
+	case cfg := <-ed.hangups:
+		ed.hangups <- cfg
+	default:
+		t.Fatal("CloseAll returned before the closing session's hang-up exec was started")
+	}
+	ed.expectHangup(t, "s5")
 }
 
 func TestShellTransport_CloseAllHangsUpBeforeReturning(t *testing.T) {

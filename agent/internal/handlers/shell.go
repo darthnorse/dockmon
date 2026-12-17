@@ -19,7 +19,7 @@ const shellHangupTimeout = 5 * time.Second
 // Docker never ends a TTY exec when its attach closes, so a session's processes are hung up
 // from a second exec, found by the marker their environment inherited. The scan retries
 // because the daemon answers the attach before it spawns the shell.
-const shellHangupScript = `found=; for i in 1 2 3 4 5 6 7 8 9 10; do for p in /proc/[0-9]*; do tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF "DOCKMON_SHELL_SESSION=$DOCKMON_KILL_SESSION" && kill -HUP "${p#/proc/}" 2>/dev/null && found=1; done; [ -n "$found" ] && break; sleep 0.2; done; true`
+const shellHangupScript = `found=; i=0; while [ $i -lt 25 ]; do for p in /proc/[0-9]*; do tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF "DOCKMON_SHELL_SESSION=$DOCKMON_KILL_SESSION" && kill -HUP "${p#/proc/}" 2>/dev/null && found=1; done; [ -n "$found" ] && break; i=$((i+1)); sleep 0.2; done; true`
 
 // ShellSession represents an active shell session
 type ShellSession struct {
@@ -135,7 +135,9 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 	defer func() {
 		// Clean up session on exit
 		h.sessionsMu.Lock()
-		delete(h.sessions, session.SessionID)
+		if h.sessions[session.SessionID] == session {
+			delete(h.sessions, session.SessionID)
+		}
 		h.sessionsMu.Unlock()
 
 		session.closeConn()
@@ -306,14 +308,12 @@ func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 	}
 }
 
-// closeSession closes a shell session
+// closeSession closes a shell session; it stays listed until its goroutine has hung up its processes,
+// so CloseAll still waits for it
 func (h *ShellHandler) closeSession(sessionID string) {
-	h.sessionsMu.Lock()
+	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
-	if exists {
-		delete(h.sessions, sessionID)
-	}
-	h.sessionsMu.Unlock()
+	h.sessionsMu.RUnlock()
 
 	if exists {
 		if session.cancel != nil {
@@ -340,7 +340,6 @@ func (h *ShellHandler) CloseAll() {
 		session.closeConn()
 		h.log.WithField("session_id", sessionID).Debug("Closed shell session")
 	}
-	h.sessions = make(map[string]*ShellSession)
 	h.sessionsMu.Unlock()
 
 	deadline := time.After(shellHangupTimeout)

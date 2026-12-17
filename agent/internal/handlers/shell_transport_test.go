@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,9 +38,19 @@ type execDaemon struct {
 	startSeen chan struct{}
 	stdin     chan []byte
 	closed    chan struct{}
+	hangups   chan execCreate
 
-	mu   sync.Mutex
-	conn net.Conn
+	mu      sync.Mutex
+	conn    net.Conn
+	creates map[string]execCreate
+}
+
+type execCreate struct {
+	Cmd          []string
+	Env          []string
+	AttachStdin  bool
+	AttachStdout bool
+	Tty          bool
 }
 
 func newExecDaemon(t *testing.T, release chan struct{}) *execDaemon {
@@ -50,14 +61,37 @@ func newExecDaemon(t *testing.T, release chan struct{}) *execDaemon {
 		startSeen: make(chan struct{}),
 		stdin:     make(chan []byte, 64),
 		closed:    make(chan struct{}),
+		hangups:   make(chan execCreate, 16),
+		creates:   map[string]execCreate{},
 	}
 	ed.Handle("POST /containers/{id}/exec", func(w http.ResponseWriter, r *http.Request) {
-		dockertest.WriteJSON(w, http.StatusCreated, []byte(`{"Id":"`+shellExecID+`"}`))
+		var cfg execCreate
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			t.Errorf("exec create body: %v", err)
+		}
+		ed.mu.Lock()
+		id := shellExecID
+		if len(ed.creates) > 0 {
+			id = "hangup-" + strconv.Itoa(len(ed.creates))
+		}
+		ed.creates[id] = cfg
+		ed.mu.Unlock()
+		dockertest.WriteJSON(w, http.StatusCreated, []byte(`{"Id":"`+id+`"}`))
 	})
 	ed.Handle("POST /exec/{id}/resize", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 	ed.Handle("POST /exec/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		var start struct{ Detach bool }
+		_ = json.NewDecoder(r.Body).Decode(&start)
+		if start.Detach {
+			ed.mu.Lock()
+			cfg := ed.creates[r.PathValue("id")]
+			ed.mu.Unlock()
+			ed.hangups <- cfg
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		conn, buf, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Errorf("hijack: %v", err)
@@ -97,6 +131,25 @@ func (ed *execDaemon) pump(conn net.Conn, r *bufio.Reader) {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// expectHangup asserts that the session's shell processes were sent a hang-up exec.
+func (ed *execDaemon) expectHangup(t *testing.T, sessionID string) {
+	t.Helper()
+	select {
+	case cfg := <-ed.hangups:
+		if len(cfg.Env) != 1 || cfg.Env[0] != "DOCKMON_KILL_SESSION="+sessionID {
+			t.Errorf("hang-up exec Env = %v, want only DOCKMON_KILL_SESSION=%s", cfg.Env, sessionID)
+		}
+		if len(cfg.Cmd) != 3 || cfg.Cmd[0] != "/bin/sh" || cfg.Cmd[1] != "-c" || strings.Contains(cfg.Cmd[2], sessionID) {
+			t.Errorf("hang-up exec Cmd = %q, want /bin/sh -c <script> with the session id passed only in Env", cfg.Cmd)
+		}
+		if cfg.Tty || cfg.AttachStdin || cfg.AttachStdout {
+			t.Errorf("hang-up exec must be detached: %+v", cfg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no hang-up exec for session %s", sessionID)
 	}
 }
 
@@ -177,7 +230,7 @@ func TestShellTransport_Session(t *testing.T) {
 			t.Errorf("exec create %s = %v, want %v", k, cfg[k], v)
 		}
 	}
-	if env, _ := cfg["Env"].([]any); len(env) != 1 || env[0] != "TERM=xterm-256color" {
+	if env, _ := cfg["Env"].([]any); len(env) != 2 || env[0] != "TERM=xterm-256color" || env[1] != "DOCKMON_SHELL_SESSION=s1" {
 		t.Errorf("exec create Env = %v", cfg["Env"])
 	}
 
@@ -228,6 +281,7 @@ func TestShellTransport_Session(t *testing.T) {
 	if ev := events.next(t); ev.Action != "closed" {
 		t.Errorf("after close: %+v, want closed", ev)
 	}
+	ed.expectHangup(t, "s1")
 }
 
 func TestShellTransport_DaemonEndsShell(t *testing.T) {
@@ -249,6 +303,26 @@ func TestShellTransport_DaemonEndsShell(t *testing.T) {
 		defer h.sessionsMu.RUnlock()
 		return len(h.sessions) == 0
 	})
+	ed.expectHangup(t, "s2")
+}
+
+func TestShellTransport_CloseAllHangsUpBeforeReturning(t *testing.T) {
+	ed := newExecDaemon(t, nil)
+	h, events := newShellUnderTest(t, ed)
+
+	h.HandleCommand(context.Background(), types.ShellSessionCommand{Action: "start", ContainerID: shellContainerID, SessionID: "s4"})
+	if ev := events.next(t); ev.Action != "started" {
+		t.Fatalf("%+v", ev)
+	}
+
+	h.CloseAll()
+	select {
+	case cfg := <-ed.hangups:
+		ed.hangups <- cfg
+	default:
+		t.Fatal("CloseAll returned before the hang-up exec was started")
+	}
+	ed.expectHangup(t, "s4")
 }
 
 func TestShellTransport_AttachCancelledBefore101(t *testing.T) {
@@ -316,6 +390,7 @@ func TestShellTransport_CloseDuringAttachIsSilent(t *testing.T) {
 		t.Fatalf("backend got %+v for a session it had closed", ev)
 	case <-time.After(100 * time.Millisecond):
 	}
+	ed.expectHangup(t, "s3")
 }
 
 func goroutinesMatch(needles ...string) bool {

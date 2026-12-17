@@ -1087,6 +1087,12 @@ func (c *Client) ExecAttach(ctx context.Context, execID string, tty bool) (clien
 	return result.HijackedResponse, err
 }
 
+// ExecStartDetached starts an exec instance without attaching to it
+func (c *Client) ExecStartDetached(ctx context.Context, execID string) error {
+	_, err := c.cli.ExecStart(ctx, execID, client.ExecStartOptions{Detach: true})
+	return err
+}
+
 // ExecResize resizes the TTY of an exec instance
 func (c *Client) ExecResize(ctx context.Context, execID string, height, width uint) error {
 	_, err := c.cli.ExecResize(ctx, execID, client.ExecResizeOptions{

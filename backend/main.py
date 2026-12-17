@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
@@ -92,6 +93,7 @@ from utils.encryption import encrypt_password, decrypt_password
 from utils.async_docker import async_docker_call, async_client_ping, async_client_version, async_containers_list
 from utils.base_path import get_base_path
 from utils.version import agent_update_available
+from utils.shell_session import hang_up_shell, shell_environment
 from utils.response_filtering import filter_container_env, filter_container_inspect_env, filter_ws_container_message, event_is_visible, selector_host_ids
 from utils.host_ips import deserialize_host_ips
 from utils.client_ip import get_client_ip_ws
@@ -6703,6 +6705,7 @@ async def _handle_direct_shell_session(
 
     exec_id = None
     docker_socket = None
+    shell_session_id = str(uuid.uuid4())
 
     try:
         # Create exec instance
@@ -6715,7 +6718,7 @@ async def _handle_direct_shell_session(
             stdout=True,
             stderr=True,
             tty=True,
-            environment={"TERM": "xterm-256color"}
+            environment=shell_environment(shell_session_id)
         )
         exec_id = exec_instance['Id']
 
@@ -6815,4 +6818,6 @@ async def _handle_direct_shell_session(
                 docker_socket.close()
             except Exception:
                 pass
+        if exec_id:
+            await hang_up_shell(client, container.short_id, shell_session_id)
         logger.info(f"Shell session ended for container {container_id[:12]}")

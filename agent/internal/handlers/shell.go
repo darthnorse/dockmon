@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	"github.com/darthnorse/dockmon-agent/pkg/types"
@@ -13,12 +14,20 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+const shellHangupTimeout = 5 * time.Second
+
+// Docker never ends a TTY exec when its attach closes, so a session's processes are hung up
+// from a second exec, found by the marker their environment inherited. The scan retries
+// because the daemon answers the attach before it spawns the shell.
+const shellHangupScript = `found=; for i in 1 2 3 4 5 6 7 8 9 10; do for p in /proc/[0-9]*; do tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF "DOCKMON_SHELL_SESSION=$DOCKMON_KILL_SESSION" && kill -HUP "${p#/proc/}" 2>/dev/null && found=1; done; [ -n "$found" ] && break; sleep 0.2; done; true`
+
 // ShellSession represents an active shell session
 type ShellSession struct {
 	SessionID   string
 	ContainerID string
 	ctx         context.Context
 	cancel      context.CancelFunc
+	done        chan struct{}
 	sendEvent   func(string, interface{}) error
 	log         *logrus.Logger
 
@@ -109,6 +118,7 @@ func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sess
 		ContainerID: containerID,
 		ctx:         ctx,
 		cancel:      cancel,
+		done:        make(chan struct{}),
 		sendEvent:   h.sendEvent,
 		log:         h.log,
 	}
@@ -129,6 +139,7 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		h.sessionsMu.Unlock()
 
 		session.closeConn()
+		close(session.done)
 	}()
 
 	h.log.WithFields(logrus.Fields{
@@ -143,7 +154,7 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		AttachStdout: true,
 		AttachStderr: true,
 		Tty:          true,
-		Env:          []string{"TERM=xterm-256color"},
+		Env:          []string{"TERM=xterm-256color", "DOCKMON_SHELL_SESSION=" + session.SessionID},
 	})
 	if err != nil {
 		if session.ctx.Err() != nil {
@@ -157,6 +168,7 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		})
 		return
 	}
+	defer h.hangUp(session)
 
 	conn, err := h.dockerClient.ExecAttach(session.ctx, execResp.ID, true)
 	if err != nil {
@@ -190,6 +202,21 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		SessionID: session.SessionID,
 		Action:    "closed",
 	})
+}
+
+func (h *ShellHandler) hangUp(session *ShellSession) {
+	ctx, cancel := context.WithTimeout(context.Background(), shellHangupTimeout)
+	defer cancel()
+	execResp, err := h.dockerClient.ExecCreate(ctx, session.ContainerID, docker.ExecConfig{
+		Cmd: []string{"/bin/sh", "-c", shellHangupScript},
+		Env: []string{"DOCKMON_KILL_SESSION=" + session.SessionID},
+	})
+	if err == nil {
+		err = h.dockerClient.ExecStartDetached(ctx, execResp.ID)
+	}
+	if err != nil {
+		h.log.WithError(err).WithField("session_id", session.SessionID).Debug("Failed to hang up shell session processes")
+	}
 }
 
 // readLoop reads from Docker exec and forwards to backend
@@ -300,12 +327,12 @@ func (h *ShellHandler) closeSession(sessionID string) {
 	h.log.WithField("session_id", sessionID).Info("Shell session closed")
 }
 
-// CloseAll closes all active shell sessions
+// CloseAll closes all active shell sessions and waits, bounded, for their processes to be hung up
 func (h *ShellHandler) CloseAll() {
 	h.sessionsMu.Lock()
-	defer h.sessionsMu.Unlock()
-
+	closing := make([]*ShellSession, 0, len(h.sessions))
 	for sessionID, session := range h.sessions {
+		closing = append(closing, session)
 		if session.cancel != nil {
 			session.cancel()
 		}
@@ -314,5 +341,16 @@ func (h *ShellHandler) CloseAll() {
 		h.log.WithField("session_id", sessionID).Debug("Closed shell session")
 	}
 	h.sessions = make(map[string]*ShellSession)
+	h.sessionsMu.Unlock()
+
+	deadline := time.After(shellHangupTimeout)
+	for _, session := range closing {
+		select {
+		case <-session.done:
+		case <-deadline:
+			h.log.Warn("Timed out waiting for shell sessions to end")
+			return
+		}
+	}
 	h.log.Info("Closed all shell sessions")
 }

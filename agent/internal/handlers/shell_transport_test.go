@@ -275,38 +275,47 @@ func TestShellTransport_AttachCancelledBefore101(t *testing.T) {
 	cancel()
 
 	var res result
-	returnedOnCancel := false
 	select {
 	case res = <-done:
-		returnedOnCancel = true
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(time.Second):
+		t.Fatal("ExecAttach did not return on cancel before the 101")
 	}
-	t.Logf("ExecAttach returned within 300ms of cancel before the 101: %v", returnedOnCancel)
-
-	if !returnedOnCancel && !goroutinesMatch("setupHijackConn") {
-		t.Fatal("ExecAttach is blocked but not in setupHijackConn; the leak check below would be vacuous")
-	}
-
-	close(release)
-	if !returnedOnCancel {
-		select {
-		case res = <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("ExecAttach still blocked after the daemon answered")
-		}
+	if res.err == nil {
+		t.Fatal("ExecAttach succeeded after its context was cancelled")
 	}
 	if res.conn != nil {
 		res.conn.Close()
 	}
 
-	select {
-	case <-ed.closed:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the hijacked connection was never closed")
-	}
+	close(release)
 	waitFor(t, "hijack goroutines to drain", func() bool {
 		return !goroutinesMatch("setupHijackConn", "(*execDaemon).pump")
 	})
+}
+
+func TestShellTransport_CloseDuringAttachIsSilent(t *testing.T) {
+	release := make(chan struct{})
+	ed := newExecDaemon(t, release)
+	h, events := newShellUnderTest(t, ed)
+	ctx := context.Background()
+
+	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "start", ContainerID: shellContainerID, SessionID: "s3"})
+	select {
+	case <-ed.startSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("exec start never reached the daemon")
+	}
+	h.HandleCommand(ctx, types.ShellSessionCommand{Action: "close", SessionID: "s3"})
+	close(release)
+
+	waitFor(t, "the session goroutine to exit", func() bool {
+		return !goroutinesMatch("(*ShellHandler).runShellSession", "setupHijackConn")
+	})
+	select {
+	case ev := <-events.ch:
+		t.Fatalf("backend got %+v for a session it had closed", ev)
+	case <-time.After(100 * time.Millisecond):
+	}
 }
 
 func goroutinesMatch(needles ...string) bool {

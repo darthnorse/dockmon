@@ -49,6 +49,15 @@ func (s *ShellSession) attach(execID string, conn client.HijackedResponse) bool 
 	return true
 }
 
+// stop cancels the session and closes its exec connection: cancelling alone does not
+// unblock the hijacked connection's Read, closing it does.
+func (s *ShellSession) stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.closeConn()
+}
+
 func (s *ShellSession) closeConn() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -308,36 +317,27 @@ func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 	}
 }
 
-// closeSession closes a shell session; it stays listed until its goroutine has hung up its processes,
-// so CloseAll still waits for it
+// closeSession closes a shell session; it stays listed until its goroutine has submitted the
+// hang-up, so CloseAll still waits for it
 func (h *ShellHandler) closeSession(sessionID string) {
 	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
 	h.sessionsMu.RUnlock()
 
 	if exists {
-		if session.cancel != nil {
-			session.cancel()
-		}
-		// Cancelling the context does not unblock the hijacked exec connection's
-		// blocking Read; closing the conn does, so the read loop can exit.
-		session.closeConn()
+		session.stop()
 	}
 
 	h.log.WithField("session_id", sessionID).Info("Shell session closed")
 }
 
-// CloseAll closes all active shell sessions and waits, bounded, for their processes to be hung up
+// CloseAll closes all active shell sessions and waits, bounded, for each to submit its hang-up
 func (h *ShellHandler) CloseAll() {
 	h.sessionsMu.Lock()
 	closing := make([]*ShellSession, 0, len(h.sessions))
 	for sessionID, session := range h.sessions {
 		closing = append(closing, session)
-		if session.cancel != nil {
-			session.cancel()
-		}
-		// Close the hijacked exec connection so the blocked read loop unblocks.
-		session.closeConn()
+		session.stop()
 		h.log.WithField("session_id", sessionID).Debug("Closed shell session")
 	}
 	h.sessionsMu.Unlock()

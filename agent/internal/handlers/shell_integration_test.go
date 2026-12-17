@@ -117,4 +117,8 @@ func TestIntegration_ShellClosedAtOnceLeavesNoProcesses(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	time.Sleep(shellHangupTimeout)
+	if n := markedShells(t, containerID); n != "0" {
+		t.Fatalf("%s shell processes appeared after the hang-up scans ended", n)
+	}
 }

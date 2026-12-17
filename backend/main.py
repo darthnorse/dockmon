@@ -91,6 +91,7 @@ from utils.keys import make_composite_key
 from utils.encryption import encrypt_password, decrypt_password
 from utils.async_docker import async_docker_call, async_client_ping, async_client_version, async_containers_list
 from utils.base_path import get_base_path
+from utils.version import agent_update_available
 from utils.response_filtering import filter_container_env, filter_container_inspect_env, filter_ws_container_message, event_is_visible, selector_host_ids
 from utils.host_ips import deserialize_host_ips
 from utils.client_ip import get_client_ip_ws
@@ -1256,13 +1257,7 @@ async def get_host_agent_info(host_id: str, current_user: dict = Depends(get_cur
         settings = session.query(GlobalSettingsDB).first()
         latest_version = getattr(settings, 'latest_agent_version', None) if settings else None
 
-        # Determine if update available
-        update_available = False
-        if latest_version and agent.version:
-            try:
-                update_available = parse_version(latest_version) > parse_version(agent.version)
-            except Exception:
-                pass
+        update_available = agent_update_available(latest_version, agent.version)
 
         # Check deployment mode from capabilities (JSON stored as text)
         capabilities = {}
@@ -1324,12 +1319,8 @@ async def trigger_agent_update(host_id: str, request: Request, current_user: dic
         if not latest_version:
             raise HTTPException(status_code=400, detail="No latest agent version available")
 
-        # Check if update is available
-        try:
-            if not (parse_version(latest_version) > parse_version(agent.version or "0.0.0")):
-                raise HTTPException(status_code=400, detail="Agent is already up to date")
-        except Exception:
-            pass  # Continue if version parsing fails
+        if not agent_update_available(latest_version, agent.version):
+            raise HTTPException(status_code=400, detail=f"Agent {agent.version} is not older than the latest release {latest_version}")
 
         # Get agent platform info
         agent_os = agent.agent_os or "linux"
@@ -3507,12 +3498,8 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
             try:
                 agents = session.query(Agent).filter(Agent.status == 'online').all()
                 for agent in agents:
-                    if agent.version:
-                        try:
-                            if parse_version(latest_agent_version) > parse_version(agent.version):
-                                agents_needing_update += 1
-                        except Exception:
-                            pass
+                    if agent_update_available(latest_agent_version, agent.version):
+                        agents_needing_update += 1
             finally:
                 session.close()
         except Exception as e:

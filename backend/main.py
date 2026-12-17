@@ -3507,7 +3507,6 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
         except Exception as e:
             logger.warning(f"Error counting agents needing updates: {e}")
 
-    # Calculate update_available using semver comparison
     current_version = getattr(settings, 'app_version', '2.0.0')
     latest_version = getattr(settings, 'latest_available_version', None)
     update_available = release_is_newer(latest_version, current_version)
@@ -6702,7 +6701,6 @@ async def _handle_direct_shell_session(
     shell_session_id = str(uuid.uuid4())
 
     try:
-        # Create exec instance
         # Use short_id (12 chars) per DockMon standards - Docker API accepts both formats
         exec_instance = await async_docker_call(
             client.api.exec_create,
@@ -6806,7 +6804,6 @@ async def _handle_direct_shell_session(
         except Exception:
             pass
     finally:
-        # Cleanup
         if docker_socket:
             try:
                 docker_socket.close()

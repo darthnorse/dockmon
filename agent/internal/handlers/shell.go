@@ -108,7 +108,6 @@ func (h *ShellHandler) HandleCommand(ctx context.Context, cmd types.ShellSession
 	}
 }
 
-// startSession starts a new shell session for a container
 func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sessionID string) {
 	h.sessionsMu.Lock()
 
@@ -142,7 +141,6 @@ func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sess
 // runShellSession runs the shell session (blocking)
 func (h *ShellHandler) runShellSession(session *ShellSession) {
 	defer func() {
-		// Clean up session on exit
 		h.sessionsMu.Lock()
 		if h.sessions[session.SessionID] == session {
 			delete(h.sessions, session.SessionID)
@@ -158,7 +156,6 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		"container_id": safeShortID(session.ContainerID),
 	}).Info("Starting shell session")
 
-	// Create exec instance with bash (fallback to sh)
 	execResp, err := h.dockerClient.ExecCreate(session.ctx, session.ContainerID, docker.ExecConfig{
 		Cmd:          []string{"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"},
 		AttachStdin:  true,
@@ -204,7 +201,6 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		Action:    "started",
 	})
 
-	// Read from Docker and send to backend
 	h.readLoop(session, conn)
 
 	// Session ended
@@ -241,7 +237,6 @@ func (h *ShellHandler) readLoop(session *ShellSession, conn client.HijackedRespo
 		default:
 		}
 
-		// Read from Docker
 		n, err := conn.Reader.Read(buf)
 		if err != nil {
 			if err != io.EOF {
@@ -265,7 +260,6 @@ func (h *ShellHandler) readLoop(session *ShellSession, conn client.HijackedRespo
 	}
 }
 
-// writeData writes data to a shell session
 func (h *ShellHandler) writeData(sessionID, data string) {
 	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
@@ -290,7 +284,6 @@ func (h *ShellHandler) writeData(sessionID, data string) {
 	}
 }
 
-// resize resizes the shell session TTY
 func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]

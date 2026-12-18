@@ -584,7 +584,6 @@ class EventLogger:
                                 success: bool,
                                 error_message: Optional[str] = None,
                                 correlation_id: Optional[str] = None):
-        """Log auto-restart attempt"""
         severity = EventSeverity.ERROR if not success else EventSeverity.INFO
         title = f"Auto-restart attempt {attempt}/{max_attempts}"
         message = f"Auto-restart attempt {attempt} of {max_attempts} for container '{container_name}' on host '{host_name}' {'succeeded' if success else 'failed'}"

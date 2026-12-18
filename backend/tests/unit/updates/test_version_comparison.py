@@ -211,25 +211,29 @@ class TestDowngradeReason:
         ("nginx:1.26-alpine", "nginx:1-alpine"),
         ("nextcloud:32.0.3-fpm-alpine", "nextcloud:32.0-fpm-alpine"),
     ])
-    def test_floating_tag_in_the_same_series_is_not_a_downgrade(self, checker, current_ref, latest_ref):
-        assert checker._downgrade_reason(current_ref, latest_ref, False, None, None) is None
+    def test_newer_build_in_the_same_series_is_an_update(self, checker, current_ref, latest_ref):
+        assert checker._downgrade_reason(current_ref, latest_ref, False, OLDER_BUILD, NEWER_BUILD) is None
 
-    def test_floating_tag_of_an_older_series_is_a_downgrade(self, checker):
-        assert checker._downgrade_reason("app:2.1.0", "app:1-alpine", False, None, None)
-
-    def test_labelled_latest_version_compares_in_full(self, checker):
-        assert checker._downgrade_reason("32.0.3", "32.0.0", True, None, None)
-        assert checker._downgrade_reason("32.0.3", "32.0.15", True, None, None) is None
-
-    def test_floating_tag_built_before_the_running_image_is_a_downgrade(self, checker):
+    def test_build_in_the_same_series_older_than_the_running_one_is_a_downgrade(self, checker):
         reason = checker._downgrade_reason(
             "nextcloud:32.0.3-fpm-alpine", "nextcloud:32.0-fpm-alpine", False, NEWER_BUILD, OLDER_BUILD)
         assert reason and "built" in reason
+
+    def test_floating_tag_of_an_older_series_is_a_downgrade(self, checker):
+        assert checker._downgrade_reason("app:2.1.0", "app:1-alpine", False, OLDER_BUILD, NEWER_BUILD)
+
+    def test_labelled_latest_version_compares_in_full(self, checker):
+        assert checker._downgrade_reason("32.0.3", "32.0.0", True, OLDER_BUILD, NEWER_BUILD)
+        assert checker._downgrade_reason("32.0.3", "32.0.15", True, None, None) is None
+
+    def test_labelled_newer_version_built_earlier_is_an_update(self, checker):
+        assert checker._downgrade_reason("1.26.3", "1.27.4", True, NEWER_BUILD, OLDER_BUILD) is None
 
     def test_newer_build_of_the_same_version_is_an_update(self, checker):
         assert checker._downgrade_reason("app:1.0.0", "app:1.0.0", False, OLDER_BUILD, NEWER_BUILD) is None
 
     @pytest.mark.parametrize("current_created,latest_created", [
+        (None, None),
         (None, OLDER_BUILD),
         (NEWER_BUILD, None),
         (NEWER_BUILD, "1970-01-01T00:00:00Z"),
@@ -237,8 +241,9 @@ class TestDowngradeReason:
         (NEWER_BUILD, "not a date"),
         (NEWER_BUILD, 12345),
     ])
-    def test_unknown_or_placeholder_build_dates_are_ignored(self, checker, current_created, latest_created):
-        assert checker._downgrade_reason("app:1.26.2", "app:1.26", False, current_created, latest_created) is None
+    def test_without_both_build_dates_the_full_version_is_compared(self, checker, current_created, latest_created):
+        assert checker._downgrade_reason("app:1.26.2", "app:1.26", False, current_created, latest_created)
+        assert checker._downgrade_reason("app:1.26.0", "app:1.26", False, current_created, latest_created) is None
 
     def test_build_date_without_timezone_is_read_as_utc(self, checker):
         assert checker._downgrade_reason("app:1.0.0", "app:1.0", False, "2026-12-17T08:00:00Z", "2026-12-17T07:00:00")

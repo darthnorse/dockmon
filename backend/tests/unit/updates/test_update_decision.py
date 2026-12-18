@@ -217,18 +217,30 @@ async def test_frozen_floating_tag_on_an_agent_host_suppresses_update():
     assert_subset(result, update_available=False, current_digest=CURRENT, latest_digest=LATEST)
 
 
-# An unlabelled floating tag only names its series, so a tag that moved within it is an update,
-# also when the running image's build date is unknown (an agent that does not report it).
+# An unlabelled floating tag only names its series, so a tag that moved within it is an update.
 @pytest.mark.parametrize("mode,floating", [("patch", "nginx:1.25"), ("minor", "nginx:1")])
-@pytest.mark.parametrize("running_build,latest_build", [(None, None), (RUNNING_BUILD, NEWER_BUILD)])
-async def test_moved_floating_tag_without_labels_is_an_update(mode, floating, running_build, latest_build):
-    client = FakeClient(repo_digests=repo_digests(CURRENT), created=running_build)
-    checker = make_checker({floating: registry_result(LATEST, created=latest_build)}, client=client,
+async def test_moved_floating_tag_without_labels_is_an_update(mode, floating):
+    client = FakeClient(repo_digests=repo_digests(CURRENT), created=RUNNING_BUILD)
+    checker = make_checker({floating: registry_result(LATEST, created=NEWER_BUILD)}, client=client,
                            record=update_record(mode))
 
     result = await run_check(checker, container_dict("nginx:1.25.3"))
 
     assert_subset(result, update_available=True, current_digest=CURRENT, latest_digest=LATEST)
+
+
+# An agent that predates ImageCreated gives no running build date, so a lagging tag cannot be
+# told from a moved one: the full-version guard stays.
+async def test_unlabelled_floating_tag_without_the_running_build_date_keeps_the_version_guard():
+    checker = make_checker(
+        {"nextcloud:32.0-fpm-alpine": registry_result(LATEST, created=NEWER_BUILD)},
+        record=update_record("patch"),
+    )
+    container = container_dict("nextcloud:32.0.3-fpm-alpine", repo_digests=repo_digests(CURRENT))
+
+    result = await run_check(checker, monitored_dict(container))
+
+    assert_subset(result, update_available=False, current_digest=CURRENT, latest_digest=LATEST)
 
 
 @pytest.mark.parametrize("image,mode,floating,current_label,latest_label", [

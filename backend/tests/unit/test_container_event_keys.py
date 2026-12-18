@@ -36,3 +36,13 @@ def test_auto_restart_attempt_uses_composite_key(logger_and_calls, container_id)
         host_id=HOST_ID, attempt=1, max_attempts=3, success=False, error_message="boom",
     )
     assert log_event.call_args.kwargs["context"].container_id == f"{HOST_ID}:{SHORT_ID}"
+
+
+@pytest.mark.parametrize("container_id", ["abc123", "web"])
+def test_short_prefix_or_name_does_not_fail_the_logged_action(logger_and_calls, container_id):
+    el, log_event = logger_and_calls
+    el.log_container_action(
+        action="restart", container_name="web", container_id=container_id,
+        host_name="local", host_id=HOST_ID, success=True,
+    )
+    assert log_event.call_args.kwargs["context"].container_id == f"{HOST_ID}:{container_id}"

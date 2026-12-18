@@ -48,6 +48,10 @@ class RunningImage:
     created: Optional[str] = None
 
 
+# Container fields excluded from the API and live broadcast that the checker still reads.
+CHECKER_ONLY_FIELDS = ("image_id", "image_platform", "image_created")
+
+
 def _build_time(value: Any) -> Optional[datetime]:
     """An image's build time, or None when missing or a reproducible-build placeholder."""
     if not isinstance(value, str):
@@ -61,10 +65,18 @@ def _build_time(value: Any) -> Optional[datetime]:
     return built if built.tzinfo else built.replace(tzinfo=timezone.utc)
 
 
-def _version_precision(ref: str) -> int:
-    tag = ref.rsplit(":", 1)[1] if has_tag(ref) else ref
-    match = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", tag)
-    return sum(group is not None for group in match.groups()) if match else 3
+def _version_parts(ref: Optional[str]) -> Optional[Tuple[int, ...]]:
+    """The version numbers a tag or image reference spells out (one to three), or None."""
+    if not ref:
+        return None
+    if has_tag(ref):
+        ref = ref.rsplit(":", 1)[1]
+    elif "/" in ref:
+        return None
+    match = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", ref)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups() if part is not None)
 
 
 def _read_running_image(client, container_id: str) -> RunningImage:
@@ -497,7 +509,8 @@ class UpdateChecker:
             ).first()
 
         # Extract latest version from OCI labels
-        latest_version = latest_manifest_labels.get("org.opencontainers.image.version")
+        latest_label_version = latest_manifest_labels.get("org.opencontainers.image.version")
+        latest_version = latest_label_version
 
         # Fallback to image tag when OCI version label is missing (Issue #178)
         if not current_version:
@@ -512,7 +525,7 @@ class UpdateChecker:
             reason = self._downgrade_reason(
                 current_version or image,
                 latest_version or floating_tag,
-                bool(latest_manifest_labels.get("org.opencontainers.image.version")),
+                bool(latest_label_version),
                 running.created if running else container.get("image_created"),
                 (latest_manifest.get("config") or {}).get("created"),
             )
@@ -689,47 +702,32 @@ class UpdateChecker:
         Returns:
             Tuple of (major, minor, patch) or None if not parseable
         """
-        if not tag:
-            return None
-
-        # Extract just the tag portion if full image reference
-        if has_tag(tag):
-            tag = tag.rsplit(":", 1)[1]
-        elif "/" in tag:
-            return None
-
-        # Match semver patterns: 1.25.3, v2.1.0, 32.0.3-fpm-alpine, etc.
-        version_match = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", tag)
-        if not version_match:
-            return None
-
-        major, minor, patch = version_match.groups()
-        return (
-            int(major),
-            int(minor) if minor else 0,
-            int(patch) if patch else 0,
-        )
+        parts = _version_parts(tag)
+        return parts + (0,) * (3 - len(parts)) if parts else None
 
     def _downgrade_reason(self, current_ref: str, latest_ref: str, latest_is_exact: bool,
                           current_created: Any, latest_created: Any) -> Optional[str]:
         """Why the floating tag's image would be a downgrade, or None.
 
-        Some registries let a floating tag lag behind the release it names, so an image
-        built before the running one is refused. A version read from a floating tag only
-        names its series ("32.0" is the newest 32.0.x), so it is compared only that far.
+        A version read from a floating tag only names its series ("32.0" is the newest
+        32.0.x), so it is compared only that far, and the build dates decide within the
+        series: some registries let a floating tag lag behind the release it names. Without
+        both build dates the full version is compared, the guard that predates them.
         """
         current_built, latest_built = _build_time(current_created), _build_time(latest_created)
-        if current_built and latest_built and latest_built < current_built:
-            return f"was built {latest_created}, before the running image ({current_created})"
+        dates_known = bool(current_built and latest_built)
         current_ver = self._parse_version_from_tag(current_ref)
         latest_ver = self._parse_version_from_tag(latest_ref)
-        if not current_ver or not latest_ver:
-            return None
-        if not latest_is_exact:
-            precision = _version_precision(latest_ref)
-            current_ver, latest_ver = current_ver[:precision], latest_ver[:precision]
-        if self._is_downgrade(current_ver, latest_ver):
-            return f"version {latest_ver} is older than current {current_ver}"
+        if current_ver and latest_ver:
+            if not latest_is_exact and dates_known:
+                precision = len(_version_parts(latest_ref))
+                current_ver, latest_ver = current_ver[:precision], latest_ver[:precision]
+            if self._is_downgrade(current_ver, latest_ver):
+                return f"version {latest_ver} is older than current {current_ver}"
+            if latest_ver > current_ver:
+                return None
+        if dates_known and latest_built < current_built:
+            return f"was built {latest_created}, before the running image ({current_created})"
         return None
 
     def _is_downgrade(self, current_ver: Tuple[int, int, int], latest_ver: Tuple[int, int, int]) -> bool:
@@ -858,8 +856,7 @@ class UpdateChecker:
     @staticmethod
     def _checker_dict(container) -> Dict:
         """dict() drops fields excluded from the API, which the checker still needs."""
-        return {**container.dict(), "image_id": container.image_id, "image_platform": container.image_platform,
-                "image_created": container.image_created}
+        return {**container.dict(), **{name: getattr(container, name) for name in CHECKER_ONLY_FIELDS}}
 
     async def _get_container_async(self, host_id: str, container_id: str) -> Optional[Dict]:
         """

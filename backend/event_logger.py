@@ -13,6 +13,8 @@ from typing import Dict, List, Optional, Any, Union
 from enum import Enum
 from dataclasses import dataclass
 from database import DatabaseManager, EventLog
+from utils.container_id import normalize_container_id
+from utils.keys import make_composite_key
 
 logger = logging.getLogger(__name__)
 
@@ -552,7 +554,7 @@ class EventLogger:
             correlation_id=correlation_id,
             host_id=host_id,
             host_name=host_name,
-            container_id=container_id,
+            container_id=make_composite_key(host_id, normalize_container_id(container_id)),
             container_name=container_name
         )
 
@@ -590,7 +592,7 @@ class EventLogger:
             correlation_id=correlation_id,
             host_id=host_id,
             host_name=host_name,
-            container_id=container_id,
+            container_id=make_composite_key(host_id, normalize_container_id(container_id)),
             container_name=container_name
         )
 

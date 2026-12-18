@@ -509,8 +509,7 @@ class UpdateChecker:
             ).first()
 
         # Extract latest version from OCI labels
-        latest_label_version = latest_manifest_labels.get("org.opencontainers.image.version")
-        latest_version = latest_label_version
+        latest_version = latest_manifest_labels.get("org.opencontainers.image.version")
 
         # Fallback to image tag when OCI version label is missing (Issue #178)
         if not current_version:
@@ -525,7 +524,6 @@ class UpdateChecker:
             reason = self._downgrade_reason(
                 current_version or image,
                 latest_version or floating_tag,
-                bool(latest_label_version),
                 running.created if running else container.get("image_created"),
                 (latest_manifest.get("config") or {}).get("created"),
             )
@@ -683,48 +681,26 @@ class UpdateChecker:
         version_match = re.match(r"v?(\d+(?:\.\d+)+)", tag)
         return version_match.group(1) if version_match else None
 
-    def _parse_version_from_tag(self, tag: str) -> Optional[Tuple[int, int, int]]:
-        """
-        Parse version tuple from an image tag or full image reference.
-
-        Extracts semantic version components from tags like:
-        - "32.0.3-fpm-alpine" → (32, 0, 3)
-        - "1.25.3" → (1, 25, 3)
-        - "v2.1.0" → (2, 1, 0)
-        - "1.25" → (1, 25, 0)  # Missing patch treated as 0
-        - "nginx:1.25.3-alpine" → (1, 25, 3)  # Full image reference
-
-        Args:
-            tag: Image tag string, may include:
-                - Suffix like -alpine, -fpm (ignored after version)
-                - Full image reference with colon (tag extracted)
-
-        Returns:
-            Tuple of (major, minor, patch) or None if not parseable
-        """
-        parts = _version_parts(tag)
-        return parts + (0,) * (3 - len(parts)) if parts else None
-
-    def _downgrade_reason(self, current_ref: str, latest_ref: str, latest_is_exact: bool,
+    def _downgrade_reason(self, current_ref: str, latest_ref: str,
                           current_created: Any, latest_created: Any) -> Optional[str]:
         """Why the floating tag's image would be a downgrade, or None.
 
         A version read from a floating tag only names its series ("32.0" is the newest
-        32.0.x), so it is compared only that far, and the build dates decide within the
-        series: some registries let a floating tag lag behind the release it names. Without
-        both build dates the full version is compared, the guard that predates them.
+        32.0.x), so two versions are compared only as far as both spell out, and the build
+        dates decide within the series: some registries let a floating tag lag behind the
+        release it names. Without both build dates the full version is compared, the guard
+        that predates them.
         """
         current_built, latest_built = _build_time(current_created), _build_time(latest_created)
         dates_known = bool(current_built and latest_built)
-        current_ver = self._parse_version_from_tag(current_ref)
-        latest_ver = self._parse_version_from_tag(latest_ref)
-        if current_ver and latest_ver:
-            if not latest_is_exact and dates_known:
-                precision = len(_version_parts(latest_ref))
-                current_ver, latest_ver = current_ver[:precision], latest_ver[:precision]
-            if self._is_downgrade(current_ver, latest_ver):
-                return f"version {latest_ver} is older than current {current_ver}"
-            if latest_ver > current_ver:
+        current_parts, latest_parts = _version_parts(current_ref), _version_parts(latest_ref)
+        if current_parts and latest_parts:
+            precision = min(len(current_parts), len(latest_parts)) if dates_known else 3
+            current_ver = (current_parts + (0, 0))[:precision]
+            latest_ver = (latest_parts + (0, 0))[:precision]
+            if current_ver != latest_ver:
+                if self._is_downgrade(current_ver, latest_ver):
+                    return f"version {latest_ver} is older than current {current_ver}"
                 return None
         if dates_known and latest_built < current_built:
             return f"was built {latest_created}, before the running image ({current_created})"

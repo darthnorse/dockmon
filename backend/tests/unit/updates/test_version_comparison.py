@@ -1,15 +1,15 @@
 """
 Unit tests for version parsing and comparison in UpdateChecker.
 
-Tests the _parse_version_from_tag(), _extract_version_from_tag(), and
-_is_downgrade() methods used for version display (Issue #178) and
+Tests _version_parts(), _extract_version_from_tag(), _is_downgrade() and
+_downgrade_reason(), used for version display (Issue #178) and
 downgrade suppression (Issue #147).
 """
 
 import pytest
 from unittest.mock import Mock
 
-from updates.update_checker import UpdateChecker
+from updates.update_checker import UpdateChecker, _version_parts
 
 
 @pytest.fixture
@@ -20,53 +20,53 @@ def checker():
 
 
 class TestParseVersionFromTag:
-    """Tests for _parse_version_from_tag() method."""
+    """Tests for _version_parts(): only the numbers the tag spells out."""
 
     def test_simple_semver(self, checker):
-        assert checker._parse_version_from_tag("1.25.3") == (1, 25, 3)
+        assert _version_parts("1.25.3") == (1, 25, 3)
 
     def test_semver_with_suffix(self, checker):
-        assert checker._parse_version_from_tag("32.0.3-fpm-alpine") == (32, 0, 3)
+        assert _version_parts("32.0.3-fpm-alpine") == (32, 0, 3)
 
     def test_semver_with_v_prefix(self, checker):
-        assert checker._parse_version_from_tag("v2.1.0") == (2, 1, 0)
+        assert _version_parts("v2.1.0") == (2, 1, 0)
 
     def test_major_minor_only(self, checker):
-        assert checker._parse_version_from_tag("1.25") == (1, 25, 0)
+        assert _version_parts("1.25") == (1, 25)
 
     def test_major_minor_with_suffix(self, checker):
-        assert checker._parse_version_from_tag("32.0-fpm-alpine") == (32, 0, 0)
+        assert _version_parts("32.0-fpm-alpine") == (32, 0)
 
     def test_major_only(self, checker):
-        assert checker._parse_version_from_tag("3") == (3, 0, 0)
+        assert _version_parts("3") == (3,)
 
     def test_full_image_reference(self, checker):
-        assert checker._parse_version_from_tag("nginx:1.25.3-alpine") == (1, 25, 3)
+        assert _version_parts("nginx:1.25.3-alpine") == (1, 25, 3)
 
     def test_full_image_reference_with_registry(self, checker):
-        assert checker._parse_version_from_tag("ghcr.io/org/app:2.0.1") == (2, 0, 1)
+        assert _version_parts("ghcr.io/org/app:2.0.1") == (2, 0, 1)
 
     def test_non_semver_latest(self, checker):
-        assert checker._parse_version_from_tag("latest") is None
+        assert _version_parts("latest") is None
 
     def test_non_semver_stable(self, checker):
-        assert checker._parse_version_from_tag("stable") is None
+        assert _version_parts("stable") is None
 
     def test_non_semver_alpine(self, checker):
-        assert checker._parse_version_from_tag("alpine") is None
+        assert _version_parts("alpine") is None
 
     def test_empty_string(self, checker):
-        assert checker._parse_version_from_tag("") is None
+        assert _version_parts("") is None
 
     def test_none_input(self, checker):
-        assert checker._parse_version_from_tag(None) is None
+        assert _version_parts(None) is None
 
     def test_complex_suffix(self, checker):
-        assert checker._parse_version_from_tag("1.2.3-beta.1+build.456") == (1, 2, 3)
+        assert _version_parts("1.2.3-beta.1+build.456") == (1, 2, 3)
 
     def test_four_part_version(self, checker):
         # 1.2.3.4 should parse as (1, 2, 3), ignoring .4
-        assert checker._parse_version_from_tag("1.2.3.4") == (1, 2, 3)
+        assert _version_parts("1.2.3.4") == (1, 2, 3)
 
 
 class TestIsDowngrade:
@@ -101,47 +101,6 @@ class TestIsDowngrade:
     def test_large_version_numbers(self, checker):
         assert checker._is_downgrade((2024, 1, 15), (2024, 1, 14)) is True
         assert checker._is_downgrade((2024, 1, 14), (2024, 1, 15)) is False
-
-
-class TestDowngradeDetectionIntegration:
-    """Integration tests for the downgrade detection flow."""
-
-    def test_nextcloud_scenario(self, checker):
-        """Issue #147: Nextcloud 32.0.3-fpm-alpine with patch tracking.
-        Floating tag 32.0-fpm-alpine is older - should detect as downgrade.
-        """
-        current_ver = checker._parse_version_from_tag("nextcloud:32.0.3-fpm-alpine")
-        latest_ver = checker._parse_version_from_tag("nextcloud:32.0-fpm-alpine")
-
-        assert current_ver == (32, 0, 3)
-        assert latest_ver == (32, 0, 0)
-        assert checker._is_downgrade(current_ver, latest_ver) is True
-
-    def test_legitimate_update_scenario(self, checker):
-        """Legitimate update: nginx 1.25.3 -> 1.25.4 should NOT be suppressed."""
-        current_ver = checker._parse_version_from_tag("nginx:1.25.3")
-        latest_ver = checker._parse_version_from_tag("nginx:1.25.4")
-
-        assert current_ver == (1, 25, 3)
-        assert latest_ver == (1, 25, 4)
-        assert checker._is_downgrade(current_ver, latest_ver) is False
-
-    def test_rebuild_scenario(self, checker):
-        """Same version with new digest (security patch) should NOT be suppressed."""
-        current_ver = checker._parse_version_from_tag("app:1.0.0")
-        latest_ver = checker._parse_version_from_tag("app:1.0.0")
-
-        assert current_ver == (1, 0, 0)
-        assert latest_ver == (1, 0, 0)
-        assert checker._is_downgrade(current_ver, latest_ver) is False
-
-    def test_non_parseable_versions_bypass_check(self, checker):
-        """Non-parseable versions (stable, latest) return None - check is skipped."""
-        current_ver = checker._parse_version_from_tag("app:stable")
-        latest_ver = checker._parse_version_from_tag("app:latest")
-
-        assert current_ver is None
-        assert latest_ver is None
 
 
 class TestExtractVersionFromTag:
@@ -212,25 +171,32 @@ class TestDowngradeReason:
         ("nextcloud:32.0.3-fpm-alpine", "nextcloud:32.0-fpm-alpine"),
     ])
     def test_newer_build_in_the_same_series_is_an_update(self, checker, current_ref, latest_ref):
-        assert checker._downgrade_reason(current_ref, latest_ref, False, OLDER_BUILD, NEWER_BUILD) is None
+        assert checker._downgrade_reason(current_ref, latest_ref, OLDER_BUILD, NEWER_BUILD) is None
 
     def test_build_in_the_same_series_older_than_the_running_one_is_a_downgrade(self, checker):
         reason = checker._downgrade_reason(
-            "nextcloud:32.0.3-fpm-alpine", "nextcloud:32.0-fpm-alpine", False, NEWER_BUILD, OLDER_BUILD)
+            "nextcloud:32.0.3-fpm-alpine", "nextcloud:32.0-fpm-alpine", NEWER_BUILD, OLDER_BUILD)
         assert reason and "built" in reason
 
     def test_floating_tag_of_an_older_series_is_a_downgrade(self, checker):
-        assert checker._downgrade_reason("app:2.1.0", "app:1-alpine", False, OLDER_BUILD, NEWER_BUILD)
+        assert checker._downgrade_reason("app:2.1.0", "app:1-alpine", OLDER_BUILD, NEWER_BUILD)
 
     def test_labelled_latest_version_compares_in_full(self, checker):
-        assert checker._downgrade_reason("32.0.3", "32.0.0", True, OLDER_BUILD, NEWER_BUILD)
-        assert checker._downgrade_reason("32.0.3", "32.0.15", True, None, None) is None
+        assert checker._downgrade_reason("32.0.3", "32.0.0", OLDER_BUILD, NEWER_BUILD)
+        assert checker._downgrade_reason("32.0.3", "32.0.15", None, None) is None
 
     def test_labelled_newer_version_built_earlier_is_an_update(self, checker):
-        assert checker._downgrade_reason("1.26.3", "1.27.4", True, NEWER_BUILD, OLDER_BUILD) is None
+        assert checker._downgrade_reason("1.26.3", "1.27.4", NEWER_BUILD, OLDER_BUILD) is None
+
+    def test_running_floating_tag_compares_only_as_far_as_it_names(self, checker):
+        reason = checker._downgrade_reason("app:1.26", "1.26.4", NEWER_BUILD, OLDER_BUILD)
+        assert reason and "built" in reason
+
+    def test_non_version_tags_skip_the_version_check(self, checker):
+        assert checker._downgrade_reason("app:stable", "app:latest", None, None) is None
 
     def test_newer_build_of_the_same_version_is_an_update(self, checker):
-        assert checker._downgrade_reason("app:1.0.0", "app:1.0.0", False, OLDER_BUILD, NEWER_BUILD) is None
+        assert checker._downgrade_reason("app:1.0.0", "app:1.0.0", OLDER_BUILD, NEWER_BUILD) is None
 
     @pytest.mark.parametrize("current_created,latest_created", [
         (None, None),
@@ -242,8 +208,8 @@ class TestDowngradeReason:
         (NEWER_BUILD, 12345),
     ])
     def test_without_both_build_dates_the_full_version_is_compared(self, checker, current_created, latest_created):
-        assert checker._downgrade_reason("app:1.26.2", "app:1.26", False, current_created, latest_created)
-        assert checker._downgrade_reason("app:1.26.0", "app:1.26", False, current_created, latest_created) is None
+        assert checker._downgrade_reason("app:1.26.2", "app:1.26", current_created, latest_created)
+        assert checker._downgrade_reason("app:1.26.0", "app:1.26", current_created, latest_created) is None
 
     def test_build_date_without_timezone_is_read_as_utc(self, checker):
-        assert checker._downgrade_reason("app:1.0.0", "app:1.0", False, "2026-12-17T08:00:00Z", "2026-12-17T07:00:00")
+        assert checker._downgrade_reason("app:1.0.0", "app:1.0", "2026-12-17T08:00:00Z", "2026-12-17T07:00:00")

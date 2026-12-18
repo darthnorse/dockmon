@@ -12,8 +12,8 @@ import (
 	"github.com/darthnorse/dockmon-shared/compose"
 	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	"github.com/darthnorse/dockmon-shared/update"
-	"github.com/docker/docker/client"
 	"github.com/dockmon/compose-service/internal/metrics"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -142,7 +142,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		resp.DockerOK = false
 	} else {
 		defer localClient.Close()
-		_, err = localClient.Ping(ctx)
+		_, err = localClient.Ping(ctx, client.PingOptions{})
 		resp.DockerOK = (err == nil)
 		if !resp.DockerOK {
 			resp.Status = "degraded"

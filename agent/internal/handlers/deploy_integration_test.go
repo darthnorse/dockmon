@@ -13,7 +13,7 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/config"
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	"github.com/darthnorse/dockmon-shared/compose"
-	"github.com/docker/compose/v2/pkg/api"
+	"github.com/docker/compose/v5/pkg/api"
 	"github.com/sirupsen/logrus"
 )
 
@@ -453,7 +453,7 @@ services:
 func TestIntegration_IsContainerHealthy(t *testing.T) {
 	skipIfNoDocker(t)
 
-	handler, dockerClient := createTestHandler(t)
+	_, dockerClient := createTestHandler(t)
 	defer dockerClient.Close()
 
 	// Test the IsContainerHealthy function with various container states

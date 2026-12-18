@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerpkg "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 // ContainerInfo holds basic container information
@@ -59,11 +60,7 @@ func (sm *StreamManager) AddDockerHost(hostID, hostName, hostAddress, tlsCACert,
 		strings.HasPrefix(hostAddress, "unix:///run/user/")
 
 	if isLocalSocket {
-		// Local Docker/Podman socket - use FromEnv to auto-detect
-		cli, err = client.NewClientWithOpts(
-			client.FromEnv,
-			client.WithAPIVersionNegotiation(),
-		)
+		cli, err = dockerpkg.CreateLocalClient()
 	} else {
 		// Remote Docker host - use shared package with TLS support
 		cli, err = dockerpkg.CreateRemoteClient(hostAddress, tlsCACert, tlsCert, tlsKey)
@@ -203,13 +200,21 @@ func (sm *StreamManager) StartStream(ctx context.Context, containerID, container
 
 // StopStream stops the stats stream for a container
 func (sm *StreamManager) StopStream(containerID, hostID string) {
-	// Create composite key to support containers with duplicate IDs on different hosts
+	sm.removeStream(context.Background(), containerID, hostID)
+	log.Printf("Stopped stats stream for container %s", truncateID(containerID, 12))
+}
+
+// removeStream cancels and forgets a stream and its cached stats, unless ctx (the stream's own,
+// when it ends itself) is cancelled: then it was already stopped and the key may be a new stream's.
+func (sm *StreamManager) removeStream(ctx context.Context, containerID, hostID string) {
 	compositeKey := fmt.Sprintf("%s:%s", hostID, containerID)
 
 	sm.streamsMu.Lock()
 	defer sm.streamsMu.Unlock()
-	cancel, exists := sm.streams[compositeKey]
-	if exists {
+	if ctx.Err() != nil {
+		return
+	}
+	if cancel, exists := sm.streams[compositeKey]; exists {
 		cancel()
 		delete(sm.streams, compositeKey)
 	}
@@ -218,10 +223,7 @@ func (sm *StreamManager) StopStream(containerID, hostID string) {
 	defer sm.containersMu.Unlock()
 	delete(sm.containers, compositeKey)
 
-	// Remove from cache
 	sm.cache.RemoveContainerStats(containerID, hostID)
-
-	log.Printf("Stopped stats stream for container %s", truncateID(containerID, 12))
 }
 
 // streamStats maintains a persistent stats stream for a single container
@@ -251,16 +253,25 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		if !ok {
 			hostName := sm.getHostName(hostID)
 			log.Printf("No Docker client for host %s (%s) (container %s), retrying in %v", hostName, truncateID(hostID, 8), truncateID(containerID, 12), backoff)
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
 
 		// Open stats stream
-		stats, err := cli.ContainerStats(ctx, containerID, true) // stream=true
+		stats, err := cli.ContainerStats(ctx, containerID, client.ContainerStatsOptions{Stream: true})
+		if cerrdefs.IsNotFound(err) {
+			log.Printf("Stats stream for %s ended: container no longer exists", truncateID(containerID, 12))
+			sm.removeStream(ctx, containerID, hostID)
+			return
+		}
 		if err != nil {
 			log.Printf("Error opening stats stream for %s: %v (retrying in %v)", truncateID(containerID, 12), err, backoff)
-			time.Sleep(backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
 			backoff = min(backoff*2, maxBackoff)
 			continue
 		}
@@ -295,7 +306,21 @@ func (sm *StreamManager) streamStats(ctx context.Context, containerID, container
 		}
 
 		// Brief pause before reconnecting
-		time.Sleep(time.Second)
+		if !sleepCtx(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+// sleepCtx waits for d and reports false if ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
 
@@ -356,7 +381,8 @@ func (sm *StreamManager) DockerRootDir(ctx context.Context, hostID string) (stri
 	if !ok {
 		return "", fmt.Errorf("no Docker client for host %s", truncateID(hostID, 8))
 	}
-	info, err := cli.Info(ctx)
+	infoResult, err := cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return "", err
 	}

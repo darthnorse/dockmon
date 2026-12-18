@@ -12,8 +12,7 @@ import (
 	"testing"
 	"time"
 
-	dockerTypes "github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/sirupsen/logrus"
 )
 
@@ -48,7 +47,7 @@ func TestCloneContainerConfig_StripsInheritedImageLabels(t *testing.T) {
 		"org.opencontainers.image.title":   "DockMon Agent",
 	}
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "ghcr.io/darthnorse/dockmon-agent:1.0.4",
 			Labels: map[string]string{
@@ -85,7 +84,7 @@ func TestCloneContainerConfig_StripsInheritedImageLabels(t *testing.T) {
 func TestCloneContainerConfig_NilOldImageLabelsKeepsAllContainerLabels(t *testing.T) {
 	h := newTestSelfUpdateHandler()
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "ghcr.io/darthnorse/dockmon-agent:1.0.4",
 			Labels: map[string]string{
@@ -116,7 +115,7 @@ func TestCloneContainerConfig_UserOverrideOfImageLabelPreserved(t *testing.T) {
 		"maintainer": "image-author@example.com",
 	}
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "example/img:1",
 			Labels: map[string]string{
@@ -148,7 +147,7 @@ func TestCloneContainerConfig_StripsInheritedImageEnv(t *testing.T) {
 		"PATH=/usr/local/bin:/usr/bin:/bin",
 	}
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "example/app:v3.0.0",
 			Env: []string{
@@ -191,7 +190,7 @@ func TestCloneContainerConfig_StripsInheritedImageEnv(t *testing.T) {
 func TestCloneContainerConfig_NilOldImageEnvKeepsAllContainerEnv(t *testing.T) {
 	h := newTestSelfUpdateHandler()
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "example/app:v3.0.0",
 			Env: []string{
@@ -217,7 +216,7 @@ func TestCloneContainerConfig_UserOverrideOfImageEnvPreserved(t *testing.T) {
 
 	oldImageEnv := []string{"LOG_LEVEL=info"}
 
-	inspect := &dockerTypes.ContainerJSON{
+	inspect := &container.InspectResponse{
 		Config: &container.Config{
 			Image: "example/img:1",
 			Env: []string{

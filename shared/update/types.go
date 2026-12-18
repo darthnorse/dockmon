@@ -7,9 +7,8 @@
 package update
 
 import (
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 // UpdateRequest contains all parameters for a container update.
@@ -88,6 +87,8 @@ type ExtractedConfig struct {
 	PrimaryAttach    PrimaryAttach
 	AdditionalNets   map[string]*network.EndpointSettings
 	ContainerName    string
+	// MacAddress is the MAC configured on the old container, nil when Docker assigned it.
+	MacAddress network.HardwareAddr
 }
 
 // PrimaryAttach says when NetworkingConfig's single endpoint may be attached to the new container.
@@ -108,7 +109,7 @@ const (
 // DependentContainer holds info about a container that depends on another
 // via network_mode: container:X
 type DependentContainer struct {
-	Container      types.ContainerJSON
+	Container      container.InspectResponse
 	Name           string
 	ID             string
 	Image          string

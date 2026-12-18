@@ -1,0 +1,10 @@
+services:
+  nested:
+    image: busybox:1.36
+    env_file: ./inner.env
+    environment:
+      NESTED_INTERP: "${NESTED_VAR:-nested-default}"
+    volumes:
+      - ./nesteddata:/data
+volumes:
+  nestedvol: {}

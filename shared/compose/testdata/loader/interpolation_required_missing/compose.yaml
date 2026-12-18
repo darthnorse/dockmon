@@ -1,0 +1,5 @@
+services:
+  app:
+    image: alpine:3.20
+    environment:
+      DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD is required}"

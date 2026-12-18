@@ -1,0 +1,15 @@
+services:
+  b:
+    image: alpine:3.20
+    networks: [shared]
+    volumes:
+      - sharedvol:/data
+networks:
+  shared:
+    driver: bridge
+    labels:
+      origin: b
+volumes:
+  sharedvol:
+    labels:
+      origin: b

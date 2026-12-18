@@ -1,0 +1,8 @@
+services:
+  a:
+    image: alpine:3.20
+    volumes:
+      - data:/data
+volumes:
+  data:
+    driver: local

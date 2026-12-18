@@ -35,8 +35,8 @@ const CATEGORY_OPTIONS = ['container', 'host', 'system', 'network', 'volume']
 export function HostEventsTab({ hostId }: HostEventsTabProps) {
   const [filters, setFilters] = useState({
     hours: 24,
-    severity: '' as string,
-    category: '' as string,
+    severity: '',
+    category: '',
     search: '',
   })
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')

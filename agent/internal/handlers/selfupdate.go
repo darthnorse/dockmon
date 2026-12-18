@@ -16,8 +16,7 @@ import (
 
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	"github.com/darthnorse/dockmon-shared/update"
-	dockerTypes "github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/sirupsen/logrus"
 )
 
@@ -535,7 +534,7 @@ func (h *SelfUpdateHandler) performContainerCleanup(cleanupFilePath string) erro
 // env so the NEW image's ENV directives take effect. Pass nil to skip env
 // filtering.
 func (h *SelfUpdateHandler) cloneContainerConfig(
-	inspect *dockerTypes.ContainerJSON,
+	inspect *container.InspectResponse,
 	newImage string,
 	oldImageLabels map[string]string,
 	oldImageEnv []string,

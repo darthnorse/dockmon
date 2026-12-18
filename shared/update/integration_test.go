@@ -3,18 +3,18 @@
 package update
 
 import (
+	"net/netip"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -25,27 +25,34 @@ import (
 // Test Helpers
 // =============================================================================
 
+var logAPIVersionOnce sync.Once
+
+// getDockerClient fails rather than skips: a skipped integration run against a broken daemon looks green.
 func getDockerClient(t *testing.T) *client.Client {
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
-		t.Skipf("Docker not available: %v", err)
+		t.Fatalf("Docker client: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := cli.Ping(ctx); err != nil {
-		t.Skipf("Docker not available: %v", err)
+	ping, err := cli.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true})
+	if err != nil {
+		t.Fatalf("Docker ping: %v", err)
 	}
+	logAPIVersionOnce.Do(func() {
+		fmt.Fprintf(os.Stderr, "integration: Docker API client %s, daemon %s\n", cli.ClientVersion(), ping.APIVersion)
+	})
 	return cli
 }
 
 func pullImage(t *testing.T, cli *client.Client, imageName string) {
 	ctx := context.Background()
 	// Try to get image first
-	if _, _, err := cli.ImageInspectWithRaw(ctx, imageName); err == nil {
+	if _, err := cli.ImageInspect(ctx, imageName); err == nil {
 		return // Image already exists
 	}
 	// Pull image
-	reader, err := cli.ImagePull(ctx, imageName, image.PullOptions{})
+	reader, err := cli.ImagePull(ctx, imageName, client.ImagePullOptions{})
 	if err != nil {
 		t.Fatalf("Failed to pull image %s: %v", imageName, err)
 	}
@@ -59,13 +66,13 @@ func pullImage(t *testing.T, cli *client.Client, imageName string) {
 func removeContainer(cli *client.Client, containerID string) {
 	ctx := context.Background()
 	timeout := 5
-	cli.ContainerStop(ctx, containerID, container.StopOptions{Timeout: &timeout})
-	cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
+	cli.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &timeout})
+	cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
 }
 
 func removeNetwork(cli *client.Client, networkID string) {
 	ctx := context.Background()
-	cli.NetworkRemove(ctx, networkID)
+	cli.NetworkRemove(ctx, networkID, client.NetworkRemoveOptions{})
 }
 
 // =============================================================================
@@ -91,12 +98,12 @@ func TestIntegration_VolumePassthrough(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-volumes-%d", time.Now().Unix())
 
 	// Create container with multiple volumes
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			Binds: []string{
 				fmt.Sprintf("%s:/config:rw", tmpDir),
 			},
@@ -104,26 +111,27 @@ func TestIntegration_VolumePassthrough(t *testing.T) {
 				"/tmp": "size=100m,mode=1777",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Inspect container
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
 
 	// Extract config
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:latest", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:latest", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -163,13 +171,13 @@ func TestIntegration_StaticIPPreservation(t *testing.T) {
 	gateway := "10.99.0.1"
 	staticIP := "10.99.0.10"
 
-	netResp, err := cli.NetworkCreate(ctx, networkName, network.CreateOptions{
+	netResp, err := cli.NetworkCreate(ctx, networkName, client.NetworkCreateOptions{
 		Driver: "bridge",
 		IPAM: &network.IPAM{
 			Config: []network.IPAMConfig{
 				{
-					Subnet:  subnet,
-					Gateway: gateway,
+					Subnet:  netip.MustParsePrefix(subnet),
+					Gateway: netip.MustParseAddr(gateway),
 				},
 			},
 		},
@@ -182,43 +190,44 @@ func TestIntegration_StaticIPPreservation(t *testing.T) {
 	// Create container with static IP
 	containerName := fmt.Sprintf("dockmon-test-staticip-%d", time.Now().Unix())
 
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(networkName),
 		},
-		&network.NetworkingConfig{
+		NetworkingConfig: &network.NetworkingConfig{
 			EndpointsConfig: map[string]*network.EndpointSettings{
 				networkName: {
 					IPAMConfig: &network.EndpointIPAMConfig{
-						IPv4Address: staticIP,
+						IPv4Address: netip.MustParseAddr(staticIP),
 					},
 				},
 			},
 		},
-		nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Inspect container
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
 
 	// Extract config
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:latest", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:latest", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -233,7 +242,7 @@ func TestIntegration_StaticIPPreservation(t *testing.T) {
 	}
 
 	endpoint := extracted.NetworkingConfig.EndpointsConfig[networkName]
-	if endpoint.IPAMConfig == nil || endpoint.IPAMConfig.IPv4Address != staticIP {
+	if endpoint.IPAMConfig == nil || addrString(endpoint.IPAMConfig.IPv4Address) != staticIP {
 		t.Errorf("Static IP should be %s, got %v", staticIP, endpoint.IPAMConfig)
 	}
 
@@ -255,51 +264,52 @@ func TestIntegration_NetworkModeContainerResolution(t *testing.T) {
 
 	// Create provider container (like gluetun VPN)
 	providerName := fmt.Sprintf("dockmon-test-provider-%d", time.Now().Unix())
-	providerResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	providerResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		nil, nil, nil, providerName,
-	)
+		Name: providerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create provider container: %v", err)
 	}
 	defer removeContainer(cli, providerResp.ID)
 
-	if err := cli.ContainerStart(ctx, providerResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, providerResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start provider container: %v", err)
 	}
 
 	// Create dependent container using container:ID network mode
 	dependentName := fmt.Sprintf("dockmon-test-dependent-%d", time.Now().Unix())
-	dependentResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	dependentResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(fmt.Sprintf("container:%s", providerResp.ID)),
 		},
-		nil, nil, dependentName,
-	)
+		Name: dependentName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create dependent container: %v", err)
 	}
 	defer removeContainer(cli, dependentResp.ID)
 
-	if err := cli.ContainerStart(ctx, dependentResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, dependentResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start dependent container: %v", err)
 	}
 
 	// Inspect dependent container
-	inspect, err := cli.ContainerInspect(ctx, dependentResp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, dependentResp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect dependent container: %v", err)
 	}
 
 	// Extract config - should resolve ID to name
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:latest", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:latest", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -329,41 +339,42 @@ func TestIntegration_NetworkModeContainerClearsPorts(t *testing.T) {
 
 	// Create provider container (like gluetun VPN)
 	providerName := fmt.Sprintf("dockmon-test-provider-%d", time.Now().Unix())
-	providerResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	providerResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		nil, nil, nil, providerName,
-	)
+		Name: providerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create provider container: %v", err)
 	}
 	defer removeContainer(cli, providerResp.ID)
 
-	if err := cli.ContainerStart(ctx, providerResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, providerResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start provider container: %v", err)
 	}
 
 	// Create dependent container with network_mode:container:X (no ports - Docker rejects that now)
 	dependentName := fmt.Sprintf("dockmon-test-dependent-%d", time.Now().Unix())
-	dependentResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	dependentResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(fmt.Sprintf("container:%s", providerResp.ID)),
 		},
-		nil, nil, dependentName,
-	)
+		Name: dependentName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create dependent container: %v", err)
 	}
 	defer removeContainer(cli, dependentResp.ID)
 
 	// Inspect dependent container
-	inspect, err := cli.ContainerInspect(ctx, dependentResp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, dependentResp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect dependent container: %v", err)
 	}
@@ -371,17 +382,17 @@ func TestIntegration_NetworkModeContainerClearsPorts(t *testing.T) {
 	// Simulate a container created with older Docker that allowed port bindings
 	// with network_mode: container:X. Newer Docker (API 1.47+) rejects this at
 	// creation time, but we still need to handle containers from older versions.
-	inspect.Config.ExposedPorts = nat.PortSet{
-		"8080/tcp": struct{}{},
+	inspect.Config.ExposedPorts = network.PortSet{
+		network.MustParsePort("8080/tcp"): struct{}{},
 	}
-	inspect.HostConfig.PortBindings = nat.PortMap{
-		"8080/tcp": []nat.PortBinding{
-			{HostIP: "0.0.0.0", HostPort: "8888"},
+	inspect.HostConfig.PortBindings = network.PortMap{
+		network.MustParsePort("8080/tcp"): []network.PortBinding{
+			{HostIP: netip.MustParseAddr("0.0.0.0"), HostPort: "8888"},
 		},
 	}
 
 	// Extract config - should clear port bindings for container:X network mode
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:latest", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:latest", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -423,8 +434,8 @@ func TestIntegration_FullUpdateWorkflow(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-update-%d", time.Now().Unix())
 
 	// Create original container with alpine:3.18
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:3.18",
 			Cmd:   []string{"sleep", "300"},
 			Env:   []string{"TEST_VAR=original"},
@@ -432,7 +443,7 @@ func TestIntegration_FullUpdateWorkflow(t *testing.T) {
 				"custom.label": "preserved",
 			},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			Binds: []string{
 				fmt.Sprintf("%s:/data:rw", tmpDir),
 			},
@@ -440,53 +451,54 @@ func TestIntegration_FullUpdateWorkflow(t *testing.T) {
 				Name: "unless-stopped",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Inspect old container
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
 
 	// Extract config for recreation with new image
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:3.19", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:3.19", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
 
 	// Stop and remove old container
 	timeout := 5
-	cli.ContainerStop(ctx, resp.ID, container.StopOptions{Timeout: &timeout})
-	cli.ContainerRemove(ctx, resp.ID, container.RemoveOptions{Force: true})
+	cli.ContainerStop(ctx, resp.ID, client.ContainerStopOptions{Timeout: &timeout})
+	cli.ContainerRemove(ctx, resp.ID, client.ContainerRemoveOptions{Force: true})
 
 	// Create new container with extracted config
-	newResp, err := cli.ContainerCreate(ctx,
-		extracted.Config,
-		extracted.HostConfig,
-		extracted.NetworkingConfig,
-		nil,
-		containerName,
-	)
+	newResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:           extracted.Config,
+		HostConfig:       extracted.HostConfig,
+		NetworkingConfig: extracted.NetworkingConfig,
+		Name:             containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create new container: %v", err)
 	}
 	defer removeContainer(cli, newResp.ID)
 
-	if err := cli.ContainerStart(ctx, newResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, newResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start new container: %v", err)
 	}
 
 	// Inspect new container and verify configuration preserved
-	newInspect, err := cli.ContainerInspect(ctx, newResp.ID)
+	newInspectResult, err := cli.ContainerInspect(ctx, newResp.ID, client.ContainerInspectOptions{})
+	newInspect := newInspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect new container: %v", err)
 	}
@@ -549,8 +561,8 @@ func TestIntegration_ImageDefaultEnvStrippedOnUpdate(t *testing.T) {
 	//   APP_VERSION=v3.0.0 - "inherited from old image" (we'll declare this
 	//                       in oldImageEnv to mark it as an image default)
 	//   DB_HOST=prod       - user-added (not in oldImageEnv)
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:3.18",
 			Cmd:   []string{"sleep", "60"},
 			Env: []string{
@@ -558,15 +570,17 @@ func TestIntegration_ImageDefaultEnvStrippedOnUpdate(t *testing.T) {
 				"DB_HOST=prod",
 			},
 		},
-		&container.HostConfig{},
-		nil, nil, containerName,
-	)
+		HostConfig: &container.HostConfig{},
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
@@ -576,7 +590,7 @@ func TestIntegration_ImageDefaultEnvStrippedOnUpdate(t *testing.T) {
 	// APP_VERSION (or absence of it) takes effect on recreate.
 	oldImageEnv := []string{"APP_VERSION=v3.0.0"}
 
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:3.18", nil, nil, oldImageEnv, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:3.18", nil, nil, oldImageEnv, false)
 	if err != nil {
 		t.Fatalf("ExtractConfig failed: %v", err)
 	}
@@ -602,7 +616,7 @@ func TestIntegration_ImageDefaultEnvStrippedOnUpdate(t *testing.T) {
 
 	// Sanity check: with oldImageEnv=nil (graceful degradation path),
 	// behavior must be the same as before the fix - APP_VERSION survives.
-	extractedNoFilter, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:3.18", nil, nil, nil, false)
+	extractedNoFilter, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:3.18", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("ExtractConfig (nil oldImageEnv) failed: %v", err)
 	}
@@ -636,39 +650,40 @@ func TestIntegration_PortBindingsPreservation(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-ports-%d", time.Now().Unix())
 
 	// Create container with port bindings
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "nginx:alpine",
-			ExposedPorts: nat.PortSet{
-				"80/tcp": struct{}{},
+			ExposedPorts: network.PortSet{
+				network.MustParsePort("80/tcp"): struct{}{},
 			},
 		},
-		&container.HostConfig{
-			PortBindings: nat.PortMap{
-				"80/tcp": []nat.PortBinding{
-					{HostIP: "0.0.0.0", HostPort: "8888"},
+		HostConfig: &container.HostConfig{
+			PortBindings: network.PortMap{
+				network.MustParsePort("80/tcp"): []network.PortBinding{
+					{HostIP: netip.MustParseAddr("0.0.0.0"), HostPort: "8888"},
 				},
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Inspect container
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
 
 	// Extract config
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "nginx:alpine", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "nginx:alpine", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -679,7 +694,7 @@ func TestIntegration_PortBindingsPreservation(t *testing.T) {
 		t.Fatal("Port bindings should be preserved")
 	}
 
-	bindings, exists := portBindings["80/tcp"]
+	bindings, exists := portBindings[network.MustParsePort("80/tcp")]
 	if !exists || len(bindings) == 0 {
 		t.Fatal("Port 80/tcp bindings should exist")
 	}
@@ -710,47 +725,48 @@ func TestIntegration_MultipleNetworks(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-multinet-%d", timestamp)
 
 	// Create two networks
-	net1Resp, err := cli.NetworkCreate(ctx, net1Name, network.CreateOptions{Driver: "bridge"})
+	net1Resp, err := cli.NetworkCreate(ctx, net1Name, client.NetworkCreateOptions{Driver: "bridge"})
 	if err != nil {
 		t.Fatalf("Failed to create network 1: %v", err)
 	}
 	defer removeNetwork(cli, net1Resp.ID)
 
-	net2Resp, err := cli.NetworkCreate(ctx, net2Name, network.CreateOptions{Driver: "bridge"})
+	net2Resp, err := cli.NetworkCreate(ctx, net2Name, client.NetworkCreateOptions{Driver: "bridge"})
 	if err != nil {
 		t.Fatalf("Failed to create network 2: %v", err)
 	}
 	defer removeNetwork(cli, net2Resp.ID)
 
 	// Create container on first network
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(net1Name),
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Connect to second network with alias
-	if err := cli.NetworkConnect(ctx, net2Name, resp.ID, &network.EndpointSettings{
+	if _, err := cli.NetworkConnect(ctx, net2Name, client.NetworkConnectOptions{Container: resp.ID, EndpointConfig: &network.EndpointSettings{
 		Aliases: []string{"my-service"},
-	}); err != nil {
+	}}); err != nil {
 		t.Fatalf("Failed to connect to network 2: %v", err)
 	}
 
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Inspect container
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
@@ -761,7 +777,7 @@ func TestIntegration_MultipleNetworks(t *testing.T) {
 	}
 
 	// Extract config
-	extracted, err := ExtractConfig(ctx, cli, log, &inspect, "alpine:latest", nil, nil, nil, false)
+	extracted, err := ExtractConfig(ctx, cli, log, &inspect, nil, "alpine:latest", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("Failed to extract config: %v", err)
 	}
@@ -809,44 +825,45 @@ func TestIntegration_DependentContainerDetection(t *testing.T) {
 	dependentName := fmt.Sprintf("dockmon-test-dependent-%d", timestamp)
 
 	// Create parent container (like gluetun VPN)
-	parentResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	parentResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		nil, nil, nil, parentName,
-	)
+		Name: parentName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create parent container: %v", err)
 	}
 	defer removeContainer(cli, parentResp.ID)
 
-	if err := cli.ContainerStart(ctx, parentResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, parentResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start parent container: %v", err)
 	}
 
 	// Create dependent container using parent's network stack
-	dependentResp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	dependentResp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sleep", "300"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(fmt.Sprintf("container:%s", parentName)),
 		},
-		nil, nil, dependentName,
-	)
+		Name: dependentName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create dependent container: %v", err)
 	}
 	defer removeContainer(cli, dependentResp.ID)
 
-	if err := cli.ContainerStart(ctx, dependentResp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, dependentResp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start dependent container: %v", err)
 	}
 
 	// Inspect parent container
-	parentInspect, err := cli.ContainerInspect(ctx, parentResp.ID)
+	parentInspectResult, err := cli.ContainerInspect(ctx, parentResp.ID, client.ContainerInspectOptions{})
+	parentInspect := parentInspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect parent container: %v", err)
 	}
@@ -893,31 +910,32 @@ func TestIntegration_PreserveStoppedStateAfterUpdate(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-stopped-%d", time.Now().Unix())
 
 	// Create container with alpine:3.18
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:3.18",
 			Cmd:   []string{"sleep", "300"},
 		},
-		nil, nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container then stop it (simulates a stopped container)
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Stop the container - this is the state we want to preserve
 	timeout := 5
-	if err := cli.ContainerStop(ctx, resp.ID, container.StopOptions{Timeout: &timeout}); err != nil {
+	if _, err := cli.ContainerStop(ctx, resp.ID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		t.Fatalf("Failed to stop container: %v", err)
 	}
 
 	// Verify container is stopped
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
@@ -949,7 +967,8 @@ func TestIntegration_PreserveStoppedStateAfterUpdate(t *testing.T) {
 
 	// Verify new container exists and is STOPPED (not running)
 	// The update should have restored the stopped state
-	newInspect, err := cli.ContainerInspect(ctx, result.NewContainerID)
+	newInspectResult, err := cli.ContainerInspect(ctx, result.NewContainerID, client.ContainerInspectOptions{})
+	newInspect := newInspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect new container: %v", err)
 	}
@@ -983,25 +1002,26 @@ func TestIntegration_RunningContainerStaysRunning(t *testing.T) {
 	containerName := fmt.Sprintf("dockmon-test-running-%d", time.Now().Unix())
 
 	// Create container with alpine:3.18
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:3.18",
 			Cmd:   []string{"sleep", "300"},
 		},
-		nil, nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container and keep it running
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
 	// Verify container is running
-	inspect, err := cli.ContainerInspect(ctx, resp.ID)
+	inspectResult, err := cli.ContainerInspect(ctx, resp.ID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect container: %v", err)
 	}
@@ -1032,7 +1052,8 @@ func TestIntegration_RunningContainerStaysRunning(t *testing.T) {
 	defer removeContainer(cli, result.NewContainerID)
 
 	// Verify new container is RUNNING (was running before)
-	newInspect, err := cli.ContainerInspect(ctx, result.NewContainerID)
+	newInspectResult, err := cli.ContainerInspect(ctx, result.NewContainerID, client.ContainerInspectOptions{})
+	newInspect := newInspectResult.Container
 	if err != nil {
 		t.Fatalf("Failed to inspect new container: %v", err)
 	}
@@ -1066,25 +1087,25 @@ func TestIntegration_OneShotContainerRestartNo(t *testing.T) {
 
 	// Create one-shot container with restart:no that exits immediately with code 0
 	// This simulates init containers, health checkers, migration scripts, etc.
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sh", "-c", "echo 'Task completed' && exit 0"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			RestartPolicy: container.RestartPolicy{
 				Name: "no",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container (it will exit quickly with code 0)
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
@@ -1120,25 +1141,25 @@ func TestIntegration_OneShotContainerRestartOnFailure(t *testing.T) {
 	// Create one-shot container with restart:on-failure that exits with code 0
 	// Docker semantics: on-failure only restarts if exit code != 0
 	// So exit 0 = success = don't restart = update should succeed
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sh", "-c", "echo 'Task completed' && exit 0"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			RestartPolicy: container.RestartPolicy{
 				Name: "on-failure",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container (it will exit quickly with code 0)
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
@@ -1173,25 +1194,25 @@ func TestIntegration_ContainerRestartNoCrash(t *testing.T) {
 
 	// Create container with restart:no that exits with non-zero code
 	// This should be treated as a failure (crash)
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sh", "-c", "echo 'Crashing' && exit 1"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			RestartPolicy: container.RestartPolicy{
 				Name: "no",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container (it will exit quickly with code 1)
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
@@ -1227,25 +1248,25 @@ func TestIntegration_ContainerRestartAlwaysExits(t *testing.T) {
 	// Create container with restart:always that exits with code 0
 	// Even though exit code is 0, restart:always means container should keep running
 	// So any exit is a failure
-	resp, err := cli.ContainerCreate(ctx,
-		&container.Config{
+	resp, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{
 			Image: "alpine:latest",
 			Cmd:   []string{"sh", "-c", "echo 'Exiting' && exit 0"},
 		},
-		&container.HostConfig{
+		HostConfig: &container.HostConfig{
 			RestartPolicy: container.RestartPolicy{
 				Name: "always",
 			},
 		},
-		nil, nil, containerName,
-	)
+		Name: containerName,
+	})
 	if err != nil {
 		t.Fatalf("Failed to create container: %v", err)
 	}
 	defer removeContainer(cli, resp.ID)
 
 	// Start container (it will exit quickly, Docker will restart it)
-	if err := cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("Failed to start container: %v", err)
 	}
 
@@ -1254,7 +1275,7 @@ func TestIntegration_ContainerRestartAlwaysExits(t *testing.T) {
 
 	// Stop the container to prevent restart loop for cleanup
 	timeout := 1
-	cli.ContainerStop(ctx, resp.ID, container.StopOptions{Timeout: &timeout})
+	cli.ContainerStop(ctx, resp.ID, client.ContainerStopOptions{Timeout: &timeout})
 
 	// Note: With restart:always, Docker will restart the container, so it may be running
 	// The test verifies our logic - if we catch it while stopped, we should fail

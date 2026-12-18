@@ -38,7 +38,7 @@ export function MigrationChoiceModal() {
   useEffect(() => {
     const cleanup = addMessageHandler((message) => {
       if (message.type === 'migration_choice_needed') {
-        const data = message.data as MigrationChoiceData
+        const data = message.data
         setChoiceData(data)
         setSelectedHostId(null)
       }

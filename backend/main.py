@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Any
@@ -91,6 +92,8 @@ from utils.keys import make_composite_key
 from utils.encryption import encrypt_password, decrypt_password
 from utils.async_docker import async_docker_call, async_client_ping, async_client_version, async_containers_list
 from utils.base_path import get_base_path
+from utils.version import release_is_newer
+from utils.shell_session import hang_up_shell, shell_environment
 from utils.response_filtering import filter_container_env, filter_container_inspect_env, filter_ws_container_message, event_is_visible, selector_host_ids
 from utils.host_ips import deserialize_host_ips
 from utils.client_ip import get_client_ip_ws
@@ -1256,13 +1259,7 @@ async def get_host_agent_info(host_id: str, current_user: dict = Depends(get_cur
         settings = session.query(GlobalSettingsDB).first()
         latest_version = getattr(settings, 'latest_agent_version', None) if settings else None
 
-        # Determine if update available
-        update_available = False
-        if latest_version and agent.version:
-            try:
-                update_available = parse_version(latest_version) > parse_version(agent.version)
-            except Exception:
-                pass
+        update_available = release_is_newer(latest_version, agent.version)
 
         # Check deployment mode from capabilities (JSON stored as text)
         capabilities = {}
@@ -1324,12 +1321,8 @@ async def trigger_agent_update(host_id: str, request: Request, current_user: dic
         if not latest_version:
             raise HTTPException(status_code=400, detail="No latest agent version available")
 
-        # Check if update is available
-        try:
-            if not (parse_version(latest_version) > parse_version(agent.version or "0.0.0")):
-                raise HTTPException(status_code=400, detail="Agent is already up to date")
-        except Exception:
-            pass  # Continue if version parsing fails
+        if not release_is_newer(latest_version, agent.version):
+            raise HTTPException(status_code=400, detail=f"Agent {agent.version} is not older than the latest release {latest_version}")
 
         # Get agent platform info
         agent_os = agent.agent_os or "linux"
@@ -3507,27 +3500,16 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
             try:
                 agents = session.query(Agent).filter(Agent.status == 'online').all()
                 for agent in agents:
-                    if agent.version:
-                        try:
-                            if parse_version(latest_agent_version) > parse_version(agent.version):
-                                agents_needing_update += 1
-                        except Exception:
-                            pass
+                    if release_is_newer(latest_agent_version, agent.version):
+                        agents_needing_update += 1
             finally:
                 session.close()
         except Exception as e:
             logger.warning(f"Error counting agents needing updates: {e}")
 
-    # Calculate update_available using semver comparison
-    update_available = False
     current_version = getattr(settings, 'app_version', '2.0.0')
     latest_version = getattr(settings, 'latest_available_version', None)
-    if latest_version:
-        try:
-            update_available = parse_version(latest_version) > parse_version(current_version)
-        except InvalidVersion:
-            # Invalid version format, default to False
-            update_available = False
+    update_available = release_is_newer(latest_version, current_version)
 
     return {
         "max_retries": settings.max_retries,
@@ -6716,9 +6698,9 @@ async def _handle_direct_shell_session(
 
     exec_id = None
     docker_socket = None
+    shell_session_id = str(uuid.uuid4())
 
     try:
-        # Create exec instance
         # Use short_id (12 chars) per DockMon standards - Docker API accepts both formats
         exec_instance = await async_docker_call(
             client.api.exec_create,
@@ -6728,7 +6710,7 @@ async def _handle_direct_shell_session(
             stdout=True,
             stderr=True,
             tty=True,
-            environment={"TERM": "xterm-256color"}
+            environment=shell_environment(shell_session_id)
         )
         exec_id = exec_instance['Id']
 
@@ -6822,10 +6804,11 @@ async def _handle_direct_shell_session(
         except Exception:
             pass
     finally:
-        # Cleanup
         if docker_socket:
             try:
                 docker_socket.close()
             except Exception:
                 pass
+        if exec_id:
+            await hang_up_shell(client, container.short_id, shell_session_id)
         logger.info(f"Shell session ended for container {container_id[:12]}")

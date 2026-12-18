@@ -1,6 +1,7 @@
 package update
 
 import (
+	"net/netip"
 	"context"
 	"fmt"
 	"maps"
@@ -8,9 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/sirupsen/logrus"
 )
 
@@ -25,22 +25,21 @@ func quietLogger() *logrus.Logger {
 	return log
 }
 
-func twoStaticNetworksInspect(networkMode string) *types.ContainerJSON {
-	return &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			Name:       "/traefik",
-			HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(networkMode)},
-		},
+func twoStaticNetworksInspect(networkMode string) *container.InspectResponse {
+	return &container.InspectResponse{
+		Name:       "/traefik",
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(networkMode)},
+	
 		Config: &container.Config{Image: "traefik:v3.7"},
-		NetworkSettings: &types.NetworkSettings{
+		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
 				"lan": {
 					NetworkID:  lanNetworkID,
-					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"},
+					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("192.168.1.99")},
 				},
 				"backend": {
 					NetworkID:  backendNetworkID,
-					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "172.20.0.10"},
+					IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.20.0.10")},
 				},
 			},
 		},
@@ -101,7 +100,7 @@ func TestExtractConfig_PrimaryAttach(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			extracted, err := ExtractConfig(context.Background(), nil, quietLogger(),
-				twoStaticNetworksInspect(tc.networkMode), "traefik:v3.8", nil, nil, nil, false)
+				twoStaticNetworksInspect(tc.networkMode), nil, "traefik:v3.8", nil, nil, nil, false)
 			if err != nil {
 				t.Fatalf("ExtractConfig: %v", err)
 			}
@@ -115,7 +114,7 @@ func TestExtractConfig_PrimaryAttach(t *testing.T) {
 func TestExtractConfig_PrimaryWithoutStaticConfigIsNotFlagged(t *testing.T) {
 	inspect := twoStaticNetworksInspect("lan")
 	inspect.NetworkSettings.Networks["lan"].IPAMConfig = nil
-	extracted, err := ExtractConfig(context.Background(), nil, quietLogger(), inspect, "traefik:v3.8", nil, nil, nil, false)
+	extracted, err := ExtractConfig(context.Background(), nil, quietLogger(), inspect, nil, "traefik:v3.8", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("ExtractConfig: %v", err)
 	}
@@ -128,24 +127,23 @@ const bridgeNetworkID = "3333333333333333333333333333333333333333333333333333333
 
 // onBridgeInspect describes a container started on the default bridge and later connected to
 // custom networks; ipOctet 0 means a plain endpoint.
-func onBridgeInspect(networkMode string, custom map[string]int) *types.ContainerJSON {
+func onBridgeInspect(networkMode string, custom map[string]int) *container.InspectResponse {
 	networks := map[string]*network.EndpointSettings{
-		"bridge": {NetworkID: bridgeNetworkID, IPAddress: "172.17.0.2"},
+		"bridge": {NetworkID: bridgeNetworkID, IPAddress: netip.MustParseAddr("172.17.0.2")},
 	}
 	for name, ipOctet := range custom {
 		endpoint := &network.EndpointSettings{NetworkID: strings.Repeat(name[:1], 64)}
 		if ipOctet != 0 {
-			endpoint.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: fmt.Sprintf("10.0.%d.9", ipOctet)}
+			endpoint.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(fmt.Sprintf("10.0.%d.9", ipOctet))}
 		}
 		networks[name] = endpoint
 	}
-	return &types.ContainerJSON{
-		ContainerJSONBase: &types.ContainerJSONBase{
-			Name:       "/app",
-			HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(networkMode)},
-		},
+	return &container.InspectResponse{
+		Name:       "/app",
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(networkMode)},
+	
 		Config:          &container.Config{Image: "app:1"},
-		NetworkSettings: &types.NetworkSettings{Networks: networks},
+		NetworkSettings: &container.NetworkSettings{Networks: networks},
 	}
 }
 
@@ -170,13 +168,13 @@ func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertNetworkSplit(t, func() *types.ContainerJSON { return onBridgeInspect(tc.networkMode, tc.custom) }, false, tc.wantPrimary, tc.wantAttach, tc.wantExtra)
+			assertNetworkSplit(t, func() *container.InspectResponse { return onBridgeInspect(tc.networkMode, tc.custom) }, false, tc.wantPrimary, tc.wantAttach, tc.wantExtra)
 		})
 	}
 }
 
 // assertNetworkSplit rebuilds the inspect each iteration so map order varies.
-func assertNetworkSplit(t *testing.T, inspect func() *types.ContainerJSON, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
+func assertNetworkSplit(t *testing.T, inspect func() *container.InspectResponse, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
 	t.Helper()
 	for i := 0; i < 50; i++ {
 		primary, additional, attach := extractNetworkConfig(quietLogger(), inspect(), isPodman)
@@ -220,7 +218,7 @@ func TestExtractNetworkConfig_Fallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			inspect := func() *types.ContainerJSON {
+			inspect := func() *container.InspectResponse {
 				i := onBridgeInspect(tc.networkMode, tc.custom)
 				if !tc.bridgeOnInspect {
 					delete(i.NetworkSettings.Networks, "bridge")
@@ -234,13 +232,13 @@ func TestExtractNetworkConfig_Fallback(t *testing.T) {
 
 func TestStaticIPMismatch(t *testing.T) {
 	want := map[string]*network.EndpointIPAMConfig{
-		"lan": {IPv4Address: "192.168.1.99"},
-		"v6":  {IPv6Address: "fd00::99"},
+		"lan": {IPv4Address: netip.MustParseAddr("192.168.1.99")},
+		"v6":  {IPv6Address: netip.MustParseAddr("fd00::99")},
 	}
 	ok := func() map[string]*network.EndpointSettings {
 		return map[string]*network.EndpointSettings{
-			"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: "192.168.1.99"}},
-			"v6":  {IPAMConfig: &network.EndpointIPAMConfig{IPv6Address: "fd00::99"}},
+			"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("192.168.1.99")}},
+			"v6":  {IPAMConfig: &network.EndpointIPAMConfig{IPv6Address: netip.MustParseAddr("fd00::99")}},
 		}
 	}
 
@@ -254,8 +252,8 @@ func TestStaticIPMismatch(t *testing.T) {
 		mention string
 	}{
 		{"IPAM dropped", func(n map[string]*network.EndpointSettings) { n["lan"].IPAMConfig = nil }, "192.168.1.99"},
-		{"different IPv4", func(n map[string]*network.EndpointSettings) { n["lan"].IPAMConfig.IPv4Address = "192.168.1.2" }, "192.168.1.2"},
-		{"IPv6 dropped", func(n map[string]*network.EndpointSettings) { n["v6"].IPAMConfig.IPv6Address = "" }, "fd00::99"},
+		{"different IPv4", func(n map[string]*network.EndpointSettings) { n["lan"].IPAMConfig.IPv4Address = netip.MustParseAddr("192.168.1.2") }, "192.168.1.2"},
+		{"IPv6 dropped", func(n map[string]*network.EndpointSettings) { n["v6"].IPAMConfig.IPv6Address = netip.Addr{} }, "fd00::99"},
 		{"network not attached", func(n map[string]*network.EndpointSettings) { delete(n, "lan") }, "lan"},
 	}
 	for _, tc := range cases {
@@ -280,7 +278,7 @@ func TestStaticIPMismatch_NothingRequested(t *testing.T) {
 }
 
 // Docker lists a network attached via --network <short id> under both the short ID and its name.
-func shortIDDuplicateInspect() *types.ContainerJSON {
+func shortIDDuplicateInspect() *container.InspectResponse {
 	shortID := lanNetworkID[:12]
 	inspect := twoStaticNetworksInspect(shortID)
 	networks := inspect.NetworkSettings.Networks
@@ -315,6 +313,22 @@ func TestDropNetworkIDAliases_KeepsANameThatIsAlsoAnIDPrefix(t *testing.T) {
 		aliasOf := dropNetworkIDAliases(networks)
 		if len(networks) != 1 || networks["1"] == nil || aliasOf[shortID] != "1" {
 			t.Fatalf("iteration %d: kept %v, aliasOf %v; want only the name \"1\"", i, networks, aliasOf)
+		}
+	}
+}
+
+func TestExtractConfig_HostnameDockerAssignedIsNotCarriedOver(t *testing.T) {
+	const id = "0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123"
+	for hostname, want := range map[string]string{"0123456789ab": "", "web01": "web01"} {
+		inspect := twoStaticNetworksInspect("lan")
+		inspect.ID = id
+		inspect.Config.Hostname = hostname
+		extracted, err := ExtractConfig(context.Background(), nil, quietLogger(), inspect, nil, "traefik:v3.8", nil, nil, nil, false)
+		if err != nil {
+			t.Fatalf("ExtractConfig: %v", err)
+		}
+		if extracted.Config.Hostname != want {
+			t.Errorf("hostname %q: got %q, want %q", hostname, extracted.Config.Hostname, want)
 		}
 	}
 }

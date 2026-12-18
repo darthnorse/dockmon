@@ -1,0 +1,46 @@
+{
+  "name": "include_conflicting_volume_only",
+  "working_dir": "<STACKS>/include_conflicting_volume_only",
+  "services": {
+    "a": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "mounts": [
+        {
+          "type": "volume",
+          "source": "data",
+          "target": "/data"
+        }
+      ],
+      "networks": {
+        "default": null
+      }
+    },
+    "b": {
+      "image": "alpine:3.20",
+      "environment": {},
+      "mounts": [
+        {
+          "type": "volume",
+          "source": "data",
+          "target": "/data"
+        }
+      ],
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "include_conflicting_volume_only_default",
+      "ipam": {}
+    }
+  },
+  "volumes": {
+    "data": {
+      "name": "include_conflicting_volume_only_data",
+      "driver": "local"
+    }
+  }
+}

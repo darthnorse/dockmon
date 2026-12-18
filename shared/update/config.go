@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -26,7 +27,8 @@ func ExtractConfig(
 	ctx context.Context,
 	cli *client.Client,
 	log *logrus.Logger,
-	inspect *types.ContainerJSON,
+	inspect *container.InspectResponse,
+	mac network.HardwareAddr,
 	newImage string,
 	oldImageLabels map[string]string,
 	newImageLabels map[string]string,
@@ -37,6 +39,10 @@ func ExtractConfig(
 	// STRUCT COPY - preserves ALL fields including DeviceRequests, Healthcheck, Tmpfs, etc.
 	newConfig := *inspect.Config
 	newConfig.Image = newImage
+	// Docker names a container without --hostname after its short ID; the new one gets its own.
+	if len(inspect.ID) >= 12 && newConfig.Hostname == inspect.ID[:12] {
+		newConfig.Hostname = ""
+	}
 
 	// STRUCT COPY - preserves ALL fields including DeviceRequests, Resources, etc.
 	newHostConfig := *inspect.HostConfig
@@ -55,7 +61,7 @@ func ExtractConfig(
 	if strings.HasPrefix(networkMode, "container:") {
 		newConfig.Hostname = ""
 		newConfig.Domainname = ""
-		newConfig.MacAddress = ""
+		mac = nil
 		newConfig.ExposedPorts = nil
 		newHostConfig.PortBindings = nil
 		log.Debug("Cleared Hostname/Domainname/MacAddress/Ports for container: network mode")
@@ -86,6 +92,7 @@ func ExtractConfig(
 		PrimaryAttach:    primaryAttach,
 		AdditionalNets:   additionalNetworks,
 		ContainerName:    containerName,
+		MacAddress:       mac,
 	}, nil
 }
 
@@ -122,12 +129,12 @@ func resolveNetworkMode(
 
 	refID := strings.TrimPrefix(networkMode, "container:")
 
-	refContainer, err := cli.ContainerInspect(ctx, refID)
+	refContainer, err := cli.ContainerInspect(ctx, refID, client.ContainerInspectOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to resolve container reference %s: %w", refID, err)
 	}
 
-	refName := strings.TrimPrefix(refContainer.Name, "/")
+	refName := strings.TrimPrefix(refContainer.Container.Name, "/")
 	hostConfig.NetworkMode = container.NetworkMode("container:" + refName)
 	log.Debugf("Resolved NetworkMode to container:%s", refName)
 
@@ -219,7 +226,7 @@ func ExtractUserEnv(
 
 func extractNetworkConfig(
 	log *logrus.Logger,
-	inspect *types.ContainerJSON,
+	inspect *container.InspectResponse,
 	isPodman bool,
 ) (*network.NetworkingConfig, map[string]*network.EndpointSettings, PrimaryAttach) {
 
@@ -295,6 +302,41 @@ func extractNetworkConfig(
 		return nil, additionalNetworks, PrimaryAttachByAPI
 	}
 	return primaryNetConfig, additionalNetworks, attach
+}
+
+// createNetworkingConfig returns the endpoints to send at create. A configured MAC goes on the
+// endpoint of the network NetworkMode names, which is where the daemon applied it. Below API 1.44
+// the daemon reads only the top-level MAC, which the create transport fills in.
+func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPIVersion string) *network.NetworkingConfig {
+	var sent *network.NetworkingConfig
+	if primaryAtCreate {
+		sent = ec.NetworkingConfig
+	}
+	mac := ec.MacAddress
+	mode := string(ec.HostConfig.NetworkMode)
+	if len(mac) == 0 || versions.LessThan(clientAPIVersion, sharedDocker.FirstAPIWithEndpointMAC) ||
+		mode == "" || mode == "host" || mode == "none" || strings.HasPrefix(mode, "container:") {
+		return sent
+	}
+
+	endpoints := make(map[string]*network.EndpointSettings, 1)
+	if sent != nil {
+		maps.Copy(endpoints, sent.EndpointsConfig)
+	}
+	target := mode
+	if ec.PrimaryAttach == PrimaryAttachAtCreate && sent != nil {
+		// Its single endpoint is the NetworkMode network, keyed by name while mode may hold the ID.
+		for name := range sent.EndpointsConfig {
+			target = name
+		}
+	}
+	endpoint := network.EndpointSettings{}
+	if existing := endpoints[target]; existing != nil {
+		endpoint = *existing
+	}
+	endpoint.MacAddress = mac
+	endpoints[target] = &endpoint
+	return &network.NetworkingConfig{EndpointsConfig: endpoints}
 }
 
 // onDefaultBridge reports whether NetworkMode is the default bridge and the container is still
@@ -384,13 +426,9 @@ func buildEndpointConfig(data *network.EndpointSettings) *network.EndpointSettin
 	// Extract IPAM config (static IPs)
 	if data.IPAMConfig != nil {
 		ipam := &network.EndpointIPAMConfig{}
-		if data.IPAMConfig.IPv4Address != "" {
-			ipam.IPv4Address = data.IPAMConfig.IPv4Address
-		}
-		if data.IPAMConfig.IPv6Address != "" {
-			ipam.IPv6Address = data.IPAMConfig.IPv6Address
-		}
-		if ipam.IPv4Address != "" || ipam.IPv6Address != "" {
+		ipam.IPv4Address = data.IPAMConfig.IPv4Address
+		ipam.IPv6Address = data.IPAMConfig.IPv6Address
+		if ipam.IPv4Address.IsValid() || ipam.IPv6Address.IsValid() {
 			endpoint.IPAMConfig = ipam
 		}
 	}
@@ -418,7 +456,7 @@ func buildEndpointConfig(data *network.EndpointSettings) *network.EndpointSettin
 
 // GetImageLabels returns the labels defined in an image.
 func GetImageLabels(ctx context.Context, cli *client.Client, imageRef string) (map[string]string, error) {
-	img, _, err := cli.ImageInspectWithRaw(ctx, imageRef)
+	img, err := cli.ImageInspect(ctx, imageRef)
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect image: %w", err)
 	}
@@ -432,7 +470,7 @@ func GetImageLabels(ctx context.Context, cli *client.Client, imageRef string) (m
 
 // GetImageEnv returns the env vars defined in an image's ENV directives.
 func GetImageEnv(ctx context.Context, cli *client.Client, imageRef string) ([]string, error) {
-	img, _, err := cli.ImageInspectWithRaw(ctx, imageRef)
+	img, err := cli.ImageInspect(ctx, imageRef)
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect image: %w", err)
 	}

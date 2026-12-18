@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -20,10 +18,10 @@ func DiscoverContainers(
 	log *logrus.Logger,
 ) (map[string]ServiceResult, error) {
 	// Filter by compose project label
-	filterArgs := filters.NewArgs()
+	filterArgs := make(client.Filters)
 	filterArgs.Add("label", fmt.Sprintf("com.docker.compose.project=%s", projectName))
 
-	containers, err := dockerClient.ContainerList(ctx, container.ListOptions{
+	containers, err := dockerClient.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: filterArgs,
 	})
@@ -33,7 +31,7 @@ func DiscoverContainers(
 
 	services := make(map[string]ServiceResult)
 
-	for _, c := range containers {
+	for _, c := range containers.Items {
 		serviceName := c.Labels["com.docker.compose.service"]
 		if serviceName == "" {
 			serviceName = "unknown"
@@ -54,7 +52,7 @@ func DiscoverContainers(
 		// c.State only contains basic state like "running" without health details
 		status := c.Status
 		if status == "" {
-			status = c.State
+			status = string(c.State)
 		}
 
 		result := ServiceResult{
@@ -67,7 +65,8 @@ func DiscoverContainers(
 		// For exited containers, inspect to get restart policy and exit code (Issue #110)
 		// This allows us to determine if exit 0 with restart:no/on-failure is acceptable
 		if c.State == "exited" {
-			inspect, err := dockerClient.ContainerInspect(ctx, c.ID)
+			inspectResult, err := dockerClient.ContainerInspect(ctx, c.ID, client.ContainerInspectOptions{})
+			inspect := inspectResult.Container
 			if err == nil {
 				result.RestartPolicy = string(inspect.HostConfig.RestartPolicy.Name)
 				result.ExitCode = inspect.State.ExitCode
@@ -97,14 +96,15 @@ func DiscoverContainersWithTypes(
 	ctx context.Context,
 	dockerClient *client.Client,
 	projectName string,
-) ([]types.Container, error) {
-	filterArgs := filters.NewArgs()
+) ([]container.Summary, error) {
+	filterArgs := make(client.Filters)
 	filterArgs.Add("label", fmt.Sprintf("com.docker.compose.project=%s", projectName))
 
-	return dockerClient.ContainerList(ctx, container.ListOptions{
+	result, err := dockerClient.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: filterArgs,
 	})
+	return result.Items, err
 }
 
 // AnalyzeServiceStatus checks each service and determines success/partial/failure

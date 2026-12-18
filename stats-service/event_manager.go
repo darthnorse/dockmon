@@ -8,9 +8,8 @@ import (
 	"time"
 
 	dockerpkg "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 )
 
 // DockerEvent represents a Docker container event
@@ -199,14 +198,15 @@ func (em *EventManager) streamEvents(stream *eventStream) {
 		}
 
 		// Listen to container events only
-		eventFilters := filters.NewArgs()
+		eventFilters := make(client.Filters)
 		eventFilters.Add("type", "container")
 
-		eventOptions := events.ListOptions{
+		eventOptions := client.EventsListOptions{
 			Filters: eventFilters,
 		}
 
-		eventsChan, errChan := stream.client.Events(stream.ctx, eventOptions)
+		result := stream.client.Events(stream.ctx, eventOptions)
+		eventsChan, errChan := result.Messages, result.Err
 
 		for {
 			select {
@@ -216,7 +216,9 @@ func (em *EventManager) streamEvents(stream *eventStream) {
 			case err := <-errChan:
 				if err != nil {
 					log.Printf("Event stream error for host %s (%s): %v (retrying in %v)", hostName, truncateID(stream.hostID, 8), err, backoff)
-					time.Sleep(backoff)
+					if !sleepCtx(stream.ctx, backoff) {
+						return
+					}
 					// Increase backoff exponentially up to max
 					backoff = min(backoff*2, maxBackoff)
 					// Mark that we need to reconnect (will reset backoff on successful event)

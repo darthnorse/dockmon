@@ -14,7 +14,8 @@ import (
 	"github.com/darthnorse/dockmon-agent/internal/client/statsmsg"
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
 
@@ -48,7 +49,7 @@ var (
 // satisfies it; tests substitute a fake.
 type statsDockerClient interface {
 	ListContainers(ctx context.Context) ([]docker.ContainerWithDigest, error)
-	ContainerStats(ctx context.Context, containerID string, stream bool) (container.StatsResponseReader, error)
+	ContainerStats(ctx context.Context, containerID string, stream bool) (client.ContainerStatsResult, error)
 }
 
 // statsStream is one collector registration. Its pointer identity is the token
@@ -122,30 +123,60 @@ func waitWithJitter(ctx context.Context, d time.Duration) bool {
 
 // StartStatsCollection begins stats collection for all running containers
 func (h *StatsHandler) StartStatsCollection(ctx context.Context) error {
-	// List all containers
+	_, err := h.startRunning(ctx)
+	return err
+}
+
+// SyncStatsCollection starts collectors for running containers and stops those whose container is
+// neither running nor paused (no event restarts a collector on unpause). Container events must not
+// be handled concurrently: a container started after the list would lose its new collector.
+func (h *StatsHandler) SyncStatsCollection(ctx context.Context) error {
+	live, err := h.startRunning(ctx)
+	if err != nil {
+		return err
+	}
+
+	h.streamsMu.RLock()
+	var stale []string
+	for containerID := range h.streams {
+		if !live[containerID] {
+			stale = append(stale, containerID)
+		}
+	}
+	h.streamsMu.RUnlock()
+
+	for _, containerID := range stale {
+		h.StopContainerStats(containerID)
+	}
+	return nil
+}
+
+func (h *StatsHandler) startRunning(ctx context.Context) (map[string]bool, error) {
 	containers, err := h.dockerClient.ListContainers(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to list containers: %w", err)
+		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	h.log.Infof("Starting stats collection for %d containers", len(containers))
 
-	// Start stats stream for each running container
+	live := make(map[string]bool, len(containers))
 	for _, c := range containers {
+		if c.State == "paused" {
+			live[c.ID] = true
+		}
 		if c.State != "running" {
 			continue
 		}
+		live[c.ID] = true
 		name := ""
 		if len(c.Names) > 0 {
 			name = c.Names[0]
 		}
 		if err := h.StartContainerStats(ctx, c.ID, name); err != nil {
 			h.log.Errorf("Failed to start stats for container %s: %v", safeShortID(c.ID), err)
-			// Continue with other containers
 		}
 	}
-
-	return nil
+	return live, nil
 }
 
 // StartContainerStats starts stats collection for a specific container

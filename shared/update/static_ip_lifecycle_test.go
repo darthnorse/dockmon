@@ -3,27 +3,29 @@
 package update
 
 import (
+	"net/netip"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 func (e *lifecycleEnv) createNetwork(suffix, subnet string) string {
 	e.t.Helper()
 	name := e.name(suffix)
-	_, err := e.cli.NetworkCreate(e.ctx, name, network.CreateOptions{
-		IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet}}},
+	_, err := e.cli.NetworkCreate(e.ctx, name, client.NetworkCreateOptions{
+		IPAM: &network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix(subnet)}}},
 	})
 	if err != nil {
 		e.t.Fatalf("create network %s: %v", suffix, err)
 	}
 	e.t.Cleanup(func() {
 		e.removeAll()
-		if err := e.cli.NetworkRemove(e.ctx, name); err != nil {
+		if _, err := e.cli.NetworkRemove(e.ctx, name, client.NetworkRemoveOptions{}); err != nil {
 			e.t.Logf("cleanup network %s failed: %v", name, err)
 		}
 	})
@@ -53,22 +55,23 @@ func testStaticIPsSurviveUpdate(t *testing.T, legacyNetworking bool) {
 	lanIP := fmt.Sprintf("172.28.%d.99", octet)
 	backendIP := fmt.Sprintf("172.29.%d.10", octet)
 
-	resp, err := env.cli.ContainerCreate(env.ctx,
-		&container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
-		&container.HostConfig{NetworkMode: container.NetworkMode(lan)},
-		&network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-			lan: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: lanIP}, Aliases: []string{"web"}},
+	resp, err := env.cli.ContainerCreate(env.ctx, client.ContainerCreateOptions{
+		Config: &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
+		HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(lan)},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+			lan: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(lanIP)}, Aliases: []string{"web"}},
 		}},
-		nil, env.name("static"))
+		Name: env.name("static"),
+	})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if err := env.cli.NetworkConnect(env.ctx, backend, resp.ID, &network.EndpointSettings{
-		IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: backendIP},
-	}); err != nil {
+	if _, err := env.cli.NetworkConnect(env.ctx, backend, client.NetworkConnectOptions{Container: resp.ID, EndpointConfig: &network.EndpointSettings{
+		IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(backendIP)},
+	}}); err != nil {
 		t.Fatalf("connect backend: %v", err)
 	}
-	if err := env.cli.ContainerStart(env.ctx, resp.ID, container.StartOptions{}); err != nil {
+	if _, err := env.cli.ContainerStart(env.ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
@@ -78,12 +81,12 @@ func testStaticIPsSurviveUpdate(t *testing.T, legacyNetworking bool) {
 	}
 
 	nets := env.inspectByName("static").NetworkSettings.Networks
-	if got := nets[lan]; got == nil || got.IPAddress != lanIP {
+	if got := nets[lan]; got == nil || addrString(got.IPAddress) != lanIP {
 		t.Errorf("lan: want IP %s, got %+v", lanIP, got)
 	} else if !slices.Contains(got.Aliases, "web") {
 		t.Errorf("lan: alias web lost, aliases %v", got.Aliases)
 	}
-	if got := nets[backend]; got == nil || got.IPAddress != backendIP {
+	if got := nets[backend]; got == nil || addrString(got.IPAddress) != backendIP {
 		t.Errorf("backend: want IP %s, got %+v", backendIP, got)
 	}
 	env.assertNoLeftovers("static")
@@ -99,23 +102,24 @@ func TestLifecycle_ShortNetworkIDWithStaticIPSurvivesUpdate(t *testing.T) {
 			octet := testSubnetOctet()
 			lan := env.createNetwork("lan", fmt.Sprintf("172.28.%d.0/24", octet))
 			lanIP := fmt.Sprintf("172.28.%d.99", octet)
-			netInfo, err := env.cli.NetworkInspect(env.ctx, lan, network.InspectOptions{})
+			netInfo, err := env.cli.NetworkInspect(env.ctx, lan, client.NetworkInspectOptions{})
 			if err != nil {
 				t.Fatalf("inspect network: %v", err)
 			}
-			shortID := netInfo.ID[:12]
+			shortID := netInfo.Network.ID[:12]
 
-			resp, err := env.cli.ContainerCreate(env.ctx,
-				&container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
-				&container.HostConfig{NetworkMode: container.NetworkMode(shortID)},
-				&network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
-					shortID: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: lanIP}},
+			resp, err := env.cli.ContainerCreate(env.ctx, client.ContainerCreateOptions{
+				Config: &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}},
+				HostConfig: &container.HostConfig{NetworkMode: container.NetworkMode(shortID)},
+				NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+					shortID: {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(lanIP)}},
 				}},
-				nil, env.name("shortid"))
+				Name: env.name("shortid"),
+			})
 			if err != nil {
 				t.Fatalf("create: %v", err)
 			}
-			if err := env.cli.ContainerStart(env.ctx, resp.ID, container.StartOptions{}); err != nil {
+			if _, err := env.cli.ContainerStart(env.ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 				t.Fatalf("start: %v", err)
 			}
 			run := env.update(resp.ID, lifecycleNewImage)
@@ -125,18 +129,18 @@ func TestLifecycle_ShortNetworkIDWithStaticIPSurvivesUpdate(t *testing.T) {
 			after := env.inspectByName("shortid")
 			var keys []string
 			for key, ep := range after.NetworkSettings.Networks {
-				if ep.NetworkID == netInfo.ID {
+				if ep.NetworkID == netInfo.Network.ID {
 					keys = append(keys, key)
 				}
 			}
 			if len(keys) != 1 || keys[0] != lan {
 				t.Fatalf("want the network listed once as %s, got %v", lan, keys)
 			}
-			if ip := after.NetworkSettings.Networks[lan].IPAddress; ip != lanIP {
+			if ip := addrString(after.NetworkSettings.Networks[lan].IPAddress); ip != lanIP {
 				t.Errorf("want IP %s on %s, got %q", lanIP, lan, ip)
 			}
 			// Docker cannot restart a container that lists one network under two keys.
-			if err := env.cli.ContainerRestart(env.ctx, after.ID, container.StopOptions{}); err != nil {
+			if _, err := env.cli.ContainerRestart(env.ctx, after.ID, client.ContainerRestartOptions{}); err != nil {
 				t.Errorf("updated container cannot restart: %v", err)
 			}
 			env.assertNoLeftovers("shortid")

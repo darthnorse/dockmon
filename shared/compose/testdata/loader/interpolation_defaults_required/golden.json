@@ -1,0 +1,29 @@
+{
+  "name": "interpolation_defaults_required",
+  "working_dir": "<STACKS>/interpolation_defaults_required",
+  "services": {
+    "app": {
+      "image": "alpine:3.20",
+      "environment": {
+        "ALT_SET": "alternate",
+        "ALT_UNSET": "",
+        "COLON_DEFAULT_EMPTY": "fallback",
+        "COLON_DEFAULT_UNSET": "fallback",
+        "DASH_DEFAULT_EMPTY": "",
+        "DASH_DEFAULT_UNSET": "fallback",
+        "ESCAPED": "${NOT_INTERPOLATED}",
+        "NESTED_DEFAULT": "present",
+        "REQUIRED_SET": "present"
+      },
+      "networks": {
+        "default": null
+      }
+    }
+  },
+  "networks": {
+    "default": {
+      "name": "interpolation_defaults_required_default",
+      "ipam": {}
+    }
+  }
+}

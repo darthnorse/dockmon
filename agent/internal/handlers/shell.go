@@ -4,24 +4,72 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"net"
 	"sync"
+	"time"
 
 	"github.com/darthnorse/dockmon-agent/internal/docker"
 	"github.com/darthnorse/dockmon-agent/pkg/types"
-	dockertypes "github.com/docker/docker/api/types"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 )
+
+const shellHangupTimeout = 5 * time.Second
+
+// Docker never ends a TTY exec when its attach closes, so a session's processes are hung up
+// from a second exec, found by the marker their environment inherited. The scan retries
+// because the daemon answers the attach before it spawns the shell.
+const shellHangupScript = `found=; i=0; while [ $i -lt 25 ]; do for p in /proc/[0-9]*; do tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -qxF "DOCKMON_SHELL_SESSION=$DOCKMON_KILL_SESSION" && kill -HUP "${p#/proc/}" 2>/dev/null && found=1; done; [ -n "$found" ] && break; i=$((i+1)); sleep 0.2; done; true`
 
 // ShellSession represents an active shell session
 type ShellSession struct {
 	SessionID   string
 	ContainerID string
-	ExecID      string
-	Conn        dockertypes.HijackedResponse
 	ctx         context.Context
 	cancel      context.CancelFunc
+	done        chan struct{}
 	sendEvent   func(string, interface{}) error
 	log         *logrus.Logger
+
+	mu     sync.Mutex
+	execID string
+	conn   client.HijackedResponse
+}
+
+// attach stores the exec connection unless the session was closed meanwhile;
+// checking under mu orders it against closeConn, so the connection is never orphaned.
+func (s *ShellSession) attach(execID string, conn client.HijackedResponse) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		conn.Close()
+		return false
+	}
+	s.execID, s.conn = execID, conn
+	return true
+}
+
+// stop cancels the session and closes its exec connection: cancelling alone does not
+// unblock the hijacked connection's Read, closing it does.
+func (s *ShellSession) stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.closeConn()
+}
+
+func (s *ShellSession) closeConn() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conn.Conn != nil {
+		s.conn.Close()
+	}
+}
+
+func (s *ShellSession) current() (string, net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.execID, s.conn.Conn
 }
 
 // ShellHandler manages interactive shell sessions
@@ -60,7 +108,6 @@ func (h *ShellHandler) HandleCommand(ctx context.Context, cmd types.ShellSession
 	}
 }
 
-// startSession starts a new shell session for a container
 func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sessionID string) {
 	h.sessionsMu.Lock()
 
@@ -79,6 +126,7 @@ func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sess
 		ContainerID: containerID,
 		ctx:         ctx,
 		cancel:      cancel,
+		done:        make(chan struct{}),
 		sendEvent:   h.sendEvent,
 		log:         h.log,
 	}
@@ -93,14 +141,14 @@ func (h *ShellHandler) startSession(parentCtx context.Context, containerID, sess
 // runShellSession runs the shell session (blocking)
 func (h *ShellHandler) runShellSession(session *ShellSession) {
 	defer func() {
-		// Clean up session on exit
 		h.sessionsMu.Lock()
-		delete(h.sessions, session.SessionID)
+		if h.sessions[session.SessionID] == session {
+			delete(h.sessions, session.SessionID)
+		}
 		h.sessionsMu.Unlock()
 
-		if session.Conn.Conn != nil {
-			session.Conn.Close()
-		}
+		session.closeConn()
+		close(session.done)
 	}()
 
 	h.log.WithFields(logrus.Fields{
@@ -108,16 +156,18 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		"container_id": safeShortID(session.ContainerID),
 	}).Info("Starting shell session")
 
-	// Create exec instance with bash (fallback to sh)
 	execResp, err := h.dockerClient.ExecCreate(session.ctx, session.ContainerID, docker.ExecConfig{
 		Cmd:          []string{"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"},
 		AttachStdin:  true,
 		AttachStdout: true,
 		AttachStderr: true,
 		Tty:          true,
-		Env:          []string{"TERM=xterm-256color"},
+		Env:          []string{"TERM=xterm-256color", "DOCKMON_SHELL_SESSION=" + session.SessionID},
 	})
 	if err != nil {
+		if session.ctx.Err() != nil {
+			return
+		}
 		h.log.WithError(err).Error("Failed to create exec instance")
 		h.sendEvent("shell_data", types.ShellDataEvent{
 			SessionID: session.SessionID,
@@ -126,12 +176,13 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		})
 		return
 	}
+	defer h.hangUp(session)
 
-	session.ExecID = execResp.ID
-
-	// Attach to exec instance
 	conn, err := h.dockerClient.ExecAttach(session.ctx, execResp.ID, true)
 	if err != nil {
+		if session.ctx.Err() != nil {
+			return
+		}
 		h.log.WithError(err).Error("Failed to attach to exec instance")
 		h.sendEvent("shell_data", types.ShellDataEvent{
 			SessionID: session.SessionID,
@@ -140,7 +191,9 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		})
 		return
 	}
-	session.Conn = conn
+	if !session.attach(execResp.ID, conn) {
+		return
+	}
 
 	// Notify backend that session started
 	h.sendEvent("shell_data", types.ShellDataEvent{
@@ -148,8 +201,7 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 		Action:    "started",
 	})
 
-	// Read from Docker and send to backend
-	h.readLoop(session)
+	h.readLoop(session, conn)
 
 	// Session ended
 	h.log.WithField("session_id", session.SessionID).Info("Shell session ended")
@@ -159,8 +211,23 @@ func (h *ShellHandler) runShellSession(session *ShellSession) {
 	})
 }
 
+func (h *ShellHandler) hangUp(session *ShellSession) {
+	ctx, cancel := context.WithTimeout(context.Background(), shellHangupTimeout)
+	defer cancel()
+	execResp, err := h.dockerClient.ExecCreate(ctx, session.ContainerID, docker.ExecConfig{
+		Cmd: []string{"/bin/sh", "-c", shellHangupScript},
+		Env: []string{"DOCKMON_KILL_SESSION=" + session.SessionID},
+	})
+	if err == nil {
+		err = h.dockerClient.ExecStartDetached(ctx, execResp.ID)
+	}
+	if err != nil {
+		h.log.WithError(err).WithField("session_id", session.SessionID).Debug("Failed to hang up shell session processes")
+	}
+}
+
 // readLoop reads from Docker exec and forwards to backend
-func (h *ShellHandler) readLoop(session *ShellSession) {
+func (h *ShellHandler) readLoop(session *ShellSession, conn client.HijackedResponse) {
 	buf := make([]byte, 4096)
 
 	for {
@@ -170,8 +237,7 @@ func (h *ShellHandler) readLoop(session *ShellSession) {
 		default:
 		}
 
-		// Read from Docker
-		n, err := session.Conn.Reader.Read(buf)
+		n, err := conn.Reader.Read(buf)
 		if err != nil {
 			if err != io.EOF {
 				h.log.WithError(err).Debug("Shell read ended")
@@ -194,7 +260,6 @@ func (h *ShellHandler) readLoop(session *ShellSession) {
 	}
 }
 
-// writeData writes data to a shell session
 func (h *ShellHandler) writeData(sessionID, data string) {
 	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
@@ -212,16 +277,13 @@ func (h *ShellHandler) writeData(sessionID, data string) {
 		return
 	}
 
-	// Write to Docker
-	if session.Conn.Conn != nil {
-		_, err = session.Conn.Conn.Write(decoded)
-		if err != nil {
+	if _, conn := session.current(); conn != nil {
+		if _, err := conn.Write(decoded); err != nil {
 			h.log.WithError(err).Warn("Failed to write to shell session")
 		}
 	}
 }
 
-// resize resizes the shell session TTY
 func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
@@ -232,7 +294,8 @@ func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 		return
 	}
 
-	if session.ExecID == "" {
+	execID, _ := session.current()
+	if execID == "" {
 		return
 	}
 
@@ -241,50 +304,45 @@ func (h *ShellHandler) resize(sessionID string, cols, rows int) {
 		return
 	}
 
-	err := h.dockerClient.ExecResize(session.ctx, session.ExecID, uint(rows), uint(cols))
+	err := h.dockerClient.ExecResize(session.ctx, execID, uint(rows), uint(cols))
 	if err != nil {
 		h.log.WithError(err).Warn("Failed to resize shell session")
 	}
 }
 
-// closeSession closes a shell session
+// closeSession closes a shell session; it stays listed until its goroutine has submitted the
+// hang-up, so CloseAll still waits for it
 func (h *ShellHandler) closeSession(sessionID string) {
-	h.sessionsMu.Lock()
+	h.sessionsMu.RLock()
 	session, exists := h.sessions[sessionID]
-	if exists {
-		delete(h.sessions, sessionID)
-	}
-	h.sessionsMu.Unlock()
+	h.sessionsMu.RUnlock()
 
 	if exists {
-		if session.cancel != nil {
-			session.cancel()
-		}
-		// Cancelling the context does not unblock the hijacked exec connection's
-		// blocking Read; closing the conn does, so the read loop can exit.
-		if session.Conn.Conn != nil {
-			session.Conn.Close()
-		}
+		session.stop()
 	}
 
 	h.log.WithField("session_id", sessionID).Info("Shell session closed")
 }
 
-// CloseAll closes all active shell sessions
+// CloseAll closes all active shell sessions and waits, bounded, for each to submit its hang-up
 func (h *ShellHandler) CloseAll() {
 	h.sessionsMu.Lock()
-	defer h.sessionsMu.Unlock()
-
+	closing := make([]*ShellSession, 0, len(h.sessions))
 	for sessionID, session := range h.sessions {
-		if session.cancel != nil {
-			session.cancel()
-		}
-		// Close the hijacked exec connection so the blocked read loop unblocks.
-		if session.Conn.Conn != nil {
-			session.Conn.Close()
-		}
+		closing = append(closing, session)
+		session.stop()
 		h.log.WithField("session_id", sessionID).Debug("Closed shell session")
 	}
-	h.sessions = make(map[string]*ShellSession)
+	h.sessionsMu.Unlock()
+
+	deadline := time.After(shellHangupTimeout)
+	for _, session := range closing {
+		select {
+		case <-session.done:
+		case <-deadline:
+			h.log.Warn("Timed out waiting for shell sessions to end")
+			return
+		}
+	}
 	h.log.Info("Closed all shell sessions")
 }

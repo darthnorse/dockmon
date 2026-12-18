@@ -10,26 +10,22 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
-	"github.com/docker/docker/api/types"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/api/types/volume"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/jsonmessage"
-	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/darthnorse/dockmon-agent/internal/config"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/api/types/jsonstream"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
@@ -41,10 +37,8 @@ type Client struct {
 	log *logrus.Logger
 
 	// Cached values for efficiency - detected once, reused
-	isPodmanCache   *bool  // Podman detection result
-	podmanMu        sync.Mutex
-	apiVersionCache string // Docker API version
-	apiVersionMu    sync.Mutex
+	isPodmanCache *bool
+	podmanMu      sync.Mutex
 
 	// startedAt: container ID → last-started timestamp; seeded by the
 	// event watcher so ListContainers can skip per-container inspects.
@@ -331,19 +325,19 @@ func (c *Client) FilterDockerNetworkIPs(ctx context.Context, ips []string) []str
 		return ips
 	}
 
-	networks, err := c.cli.NetworkList(ctx, network.ListOptions{})
+	networks, err := c.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		c.log.WithError(err).Debug("Failed to list networks for IP filtering, returning all IPs")
 		return ips
 	}
 
 	var subnets []*net.IPNet
-	for _, n := range networks {
+	for _, n := range networks.Items {
 		for _, cfg := range n.IPAM.Config {
-			if cfg.Subnet == "" {
+			if !cfg.Subnet.IsValid() {
 				continue
 			}
-			_, subnet, err := net.ParseCIDR(cfg.Subnet)
+			_, subnet, err := net.ParseCIDR(cfg.Subnet.String())
 			if err != nil {
 				continue
 			}
@@ -378,7 +372,8 @@ func (c *Client) FilterDockerNetworkIPs(ctx context.Context, ips []string) []str
 
 // GetEngineID returns the unique Docker engine ID
 func (c *Client) GetEngineID(ctx context.Context) (string, error) {
-	info, err := c.cli.Info(ctx)
+	infoResult, err := c.cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return "", fmt.Errorf("failed to get Docker info: %w", err)
 	}
@@ -388,7 +383,8 @@ func (c *Client) GetEngineID(ctx context.Context) (string, error) {
 // GetDockerRootDir returns the daemon's data-root (e.g. /var/lib/docker),
 // the filesystem that fills up and takes containers down.
 func (c *Client) GetDockerRootDir(ctx context.Context) (string, error) {
-	info, err := c.cli.Info(ctx)
+	infoResult, err := c.cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return "", fmt.Errorf("failed to get Docker info: %w", err)
 	}
@@ -399,13 +395,14 @@ func (c *Client) GetDockerRootDir(ctx context.Context) (string, error) {
 // Matches the data collected by legacy hosts in monitor.py
 func (c *Client) GetSystemInfo(ctx context.Context) (*SystemInfo, error) {
 	// Get system info from Docker
-	info, err := c.cli.Info(ctx)
+	infoResult, err := c.cli.Info(ctx, client.InfoOptions{})
+	info := infoResult.Info
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Docker info: %w", err)
 	}
 
 	// Get version info
-	version, err := c.cli.ServerVersion(ctx)
+	version, err := c.cli.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get Docker version: %w", err)
 	}
@@ -423,9 +420,9 @@ func (c *Client) GetSystemInfo(ctx context.Context) (*SystemInfo, error) {
 
 	// Get daemon start time from bridge network creation time
 	// This matches the approach in monitor.py
-	networks, err := c.cli.NetworkList(ctx, network.ListOptions{})
+	networks, err := c.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err == nil {
-		for _, network := range networks {
+		for _, network := range networks.Items {
 			if network.Name == "bridge" {
 				sysInfo.DaemonStartedAt = network.Created.Format("2006-01-02T15:04:05.999999999Z07:00")
 				break
@@ -457,18 +454,24 @@ func (c *Client) GetMyContainerID(ctx context.Context) (string, error) {
 	return containerID, nil
 }
 
-// ContainerWithDigest extends types.Container with inspect data the container
+// ContainerWithDigest extends container.Summary with inspect data the container
 // LIST endpoint omits. StartedAt and Env come from a container inspect cached
 // per container ID; RepoDigests and ImagePlatform from an image inspect made
 // once per image each listing.
 type ContainerWithDigest struct {
-	types.Container
+	container.Summary
 	RepoDigests []string          `json:"RepoDigests"`
 	StartedAt   string            `json:"StartedAt,omitempty"`
 	Env         map[string]string `json:"Env,omitempty"`
 	// Null when the image could not be inspected; the backend tells that apart from an older agent
 	// that omits the key, and then won't trust the image as coming from a registry.
 	ImagePlatform *ImagePlatform `json:"ImagePlatform"`
+}
+
+// pullMessage keeps the legacy progress bar text that jsonstream.Message no longer decodes.
+type pullMessage struct {
+	jsonstream.Message
+	ProgressMessage string `json:"progress,omitempty"`
 }
 
 // ImagePlatform is the platform a container's image was built for, as its image inspect reports it.
@@ -487,7 +490,7 @@ type imageInfo struct {
 // On cancellation it returns a partial result with ctx.Err(); unfilled
 // entries are stripped so callers don't see phantom containers.
 func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, error) {
-	containers, err := c.cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
@@ -506,7 +509,7 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 
 		val, _, _ := imageGroup.Do(imageID, func() (any, error) {
 			var result imageInfo
-			if info, _, err := c.cli.ImageInspectWithRaw(ctx, imageID); err == nil {
+			if info, err := c.cli.ImageInspect(ctx, imageID); err == nil {
 				result.digests = info.RepoDigests
 				result.platform = &ImagePlatform{Os: info.Os, Architecture: info.Architecture, Variant: info.Variant}
 			}
@@ -523,9 +526,9 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 	const maxConcurrent = 16
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrent)
-	result := make([]ContainerWithDigest, len(containers))
+	result := make([]ContainerWithDigest, len(containers.Items))
 
-	for i, ctr := range containers {
+	for i, ctr := range containers.Items {
 		if gctx.Err() != nil {
 			break
 		}
@@ -534,7 +537,7 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 				return nil
 			}
 			enhanced := ContainerWithDigest{
-				Container:   ctr,
+				Summary:     ctr,
 				RepoDigests: []string{},
 			}
 			if ctr.ImageID != "" {
@@ -557,7 +560,8 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 			}
 
 			if !hasStartedAt || !hasEnv {
-				if inspect, err := c.cli.ContainerInspect(gctx, ctr.ID); err == nil {
+				if inspectResult, err := c.cli.ContainerInspect(gctx, ctr.ID, client.ContainerInspectOptions{}); err == nil {
+					inspect := inspectResult.Container
 					if !hasStartedAt && inspect.State != nil {
 						// Docker uses "0001-01-01T00:00:00Z" for never-started
 						// containers; don't surface that as a real timestamp.
@@ -594,17 +598,27 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 }
 
 // InspectContainer inspects a container
-func (c *Client) InspectContainer(ctx context.Context, containerID string) (types.ContainerJSON, error) {
-	inspect, err := c.cli.ContainerInspect(ctx, containerID)
+func (c *Client) InspectContainer(ctx context.Context, containerID string) (container.InspectResponse, error) {
+	inspectResult, err := c.cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
-		return types.ContainerJSON{}, fmt.Errorf("failed to inspect container: %w", err)
+		return container.InspectResponse{}, fmt.Errorf("failed to inspect container: %w", err)
 	}
-	return inspect, nil
+	return inspectResult.Container, nil
+}
+
+// InspectContainerRaw returns the daemon's inspect JSON unchanged, so fields the typed API drops
+// still reach the backend.
+func (c *Client) InspectContainerRaw(ctx context.Context, containerID string) (json.RawMessage, error) {
+	inspectResult, err := c.cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect container: %w", err)
+	}
+	return inspectResult.Raw, nil
 }
 
 // StartContainer starts a container
 func (c *Client) StartContainer(ctx context.Context, containerID string) error {
-	if err := c.cli.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
+	if _, err := c.cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
 		return fmt.Errorf("failed to start container: %w", err)
 	}
 	return nil
@@ -613,7 +627,7 @@ func (c *Client) StartContainer(ctx context.Context, containerID string) error {
 // StopContainer stops a container
 func (c *Client) StopContainer(ctx context.Context, containerID string, timeout int) error {
 	stopTimeout := timeout
-	if err := c.cli.ContainerStop(ctx, containerID, container.StopOptions{Timeout: &stopTimeout}); err != nil {
+	if _, err := c.cli.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &stopTimeout}); err != nil {
 		return fmt.Errorf("failed to stop container: %w", err)
 	}
 	return nil
@@ -622,7 +636,7 @@ func (c *Client) StopContainer(ctx context.Context, containerID string, timeout 
 // RestartContainer restarts a container
 func (c *Client) RestartContainer(ctx context.Context, containerID string, timeout int) error {
 	stopTimeout := timeout
-	if err := c.cli.ContainerRestart(ctx, containerID, container.StopOptions{Timeout: &stopTimeout}); err != nil {
+	if _, err := c.cli.ContainerRestart(ctx, containerID, client.ContainerRestartOptions{Timeout: &stopTimeout}); err != nil {
 		return fmt.Errorf("failed to restart container: %w", err)
 	}
 	return nil
@@ -630,7 +644,7 @@ func (c *Client) RestartContainer(ctx context.Context, containerID string, timeo
 
 // RemoveContainer removes a container
 func (c *Client) RemoveContainer(ctx context.Context, containerID string, force bool) error {
-	if err := c.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: force}); err != nil {
+	if _, err := c.cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: force}); err != nil {
 		return fmt.Errorf("failed to remove container: %w", err)
 	}
 	return nil
@@ -638,7 +652,7 @@ func (c *Client) RemoveContainer(ctx context.Context, containerID string, force 
 
 // KillContainer sends SIGKILL to a container
 func (c *Client) KillContainer(ctx context.Context, containerID string) error {
-	if err := c.cli.ContainerKill(ctx, containerID, "SIGKILL"); err != nil {
+	if _, err := c.cli.ContainerKill(ctx, containerID, client.ContainerKillOptions{Signal: "SIGKILL"}); err != nil {
 		return fmt.Errorf("failed to kill container: %w", err)
 	}
 	return nil
@@ -648,12 +662,13 @@ func (c *Client) KillContainer(ctx context.Context, containerID string) error {
 func (c *Client) GetContainerLogs(ctx context.Context, containerID string, tail string) (string, error) {
 	// First, inspect the container to check if it's running with TTY
 	// TTY containers return raw logs without multiplexing headers
-	inspect, err := c.cli.ContainerInspect(ctx, containerID)
+	inspectResult, err := c.cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect container: %w", err)
 	}
 
-	options := container.LogsOptions{
+	options := client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Timestamps: true,
@@ -689,19 +704,19 @@ func (c *Client) GetContainerLogs(ctx context.Context, containerID string, tail 
 }
 
 // ContainerStats gets a stats stream for a container
-func (c *Client) ContainerStats(ctx context.Context, containerID string, stream bool) (container.StatsResponseReader, error) {
-	return c.cli.ContainerStats(ctx, containerID, stream)
+func (c *Client) ContainerStats(ctx context.Context, containerID string, stream bool) (client.ContainerStatsResult, error) {
+	return c.cli.ContainerStats(ctx, containerID, client.ContainerStatsOptions{Stream: stream, IncludePreviousSample: !stream})
 }
 
 // WatchEvents watches Docker events
 func (c *Client) WatchEvents(ctx context.Context) (<-chan events.Message, <-chan error) {
-	eventChan, errChan := c.cli.Events(ctx, events.ListOptions{})
-	return eventChan, errChan
+	result := c.cli.Events(ctx, client.EventsListOptions{})
+	return result.Messages, result.Err
 }
 
 // PullImage pulls a Docker image
 func (c *Client) PullImage(ctx context.Context, imageName string) error {
-	reader, err := c.cli.ImagePull(ctx, imageName, image.PullOptions{})
+	reader, err := c.cli.ImagePull(ctx, imageName, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to pull image: %w", err)
 	}
@@ -716,7 +731,7 @@ func (c *Client) PullImage(ctx context.Context, imageName string) error {
 		if len(line) == 0 {
 			continue
 		}
-		var msg jsonmessage.JSONMessage
+		var msg jsonstream.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
@@ -771,7 +786,7 @@ func encodeRegistryAuth(auth *RegistryAuth) string {
 // Progress reporting is best-effort - parsing errors don't fail the pull.
 // auth is optional - pass nil for public registries.
 func (c *Client) PullImageWithProgress(ctx context.Context, imageName string, auth *RegistryAuth, onProgress func(PullProgress)) error {
-	pullOpts := image.PullOptions{}
+	pullOpts := client.ImagePullOptions{}
 	if encodedAuth := encodeRegistryAuth(auth); encodedAuth != "" {
 		pullOpts.RegistryAuth = encodedAuth
 		c.log.Debug("Using registry authentication for image pull")
@@ -795,7 +810,7 @@ func (c *Client) PullImageWithProgress(ctx context.Context, imageName string, au
 			continue
 		}
 
-		var msg jsonmessage.JSONMessage
+		var msg pullMessage
 		if err := json.Unmarshal(line, &msg); err != nil {
 			// Best effort - skip malformed lines, don't fail the pull
 			continue
@@ -834,7 +849,7 @@ func (c *Client) PullImageWithProgress(ctx context.Context, imageName string, au
 
 // CreateContainer creates a new container
 func (c *Client) CreateContainer(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, name string) (string, error) {
-	resp, err := c.cli.ContainerCreate(ctx, config, hostConfig, nil, nil, name)
+	resp, err := c.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: config, HostConfig: hostConfig, Name: name})
 	if err != nil {
 		return "", fmt.Errorf("failed to create container: %w", err)
 	}
@@ -843,7 +858,7 @@ func (c *Client) CreateContainer(ctx context.Context, config *container.Config, 
 
 // RenameContainer renames a container
 func (c *Client) RenameContainer(ctx context.Context, containerID, newName string) error {
-	if err := c.cli.ContainerRename(ctx, containerID, newName); err != nil {
+	if _, err := c.cli.ContainerRename(ctx, containerID, client.ContainerRenameOptions{NewName: newName}); err != nil {
 		return fmt.Errorf("failed to rename container: %w", err)
 	}
 	return nil
@@ -857,7 +872,8 @@ func (c *Client) ConnectNetwork(
 	networkID string,
 	endpointConfig *network.EndpointSettings,
 ) error {
-	return c.cli.NetworkConnect(ctx, networkID, containerID, endpointConfig)
+	_, err := c.cli.NetworkConnect(ctx, networkID, client.NetworkConnectOptions{Container: containerID, EndpointConfig: endpointConfig})
+	return err
 }
 
 // IsPodman returns true if connected to Podman instead of Docker.
@@ -871,7 +887,9 @@ func (c *Client) IsPodman(ctx context.Context) (bool, error) {
 		return *c.isPodmanCache, nil
 	}
 
-	info, err := c.cli.Info(ctx)
+	infoResult, err := c.cli.Info(ctx, client.InfoOptions{})
+
+	info := infoResult.Info
 	if err != nil {
 		return false, fmt.Errorf("failed to get Docker info: %w", err)
 	}
@@ -887,7 +905,7 @@ func (c *Client) IsPodman(ctx context.Context) (bool, error) {
 
 	// 2. Server version components contain "podman"
 	if !isPodman {
-		version, err := c.cli.ServerVersion(ctx)
+		version, err := c.cli.ServerVersion(ctx, client.ServerVersionOptions{})
 		if err == nil {
 			for _, comp := range version.Components {
 				if strings.ToLower(comp.Name) == "podman" {
@@ -909,25 +927,25 @@ func (c *Client) GetContainerByName(ctx context.Context, name string) (string, e
 	// Remove leading slash if present
 	name = stripContainerNamePrefix(name)
 
-	containers, err := c.cli.ContainerList(ctx, container.ListOptions{
+	containers, err := c.cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: filters.NewArgs(filters.Arg("name", "^/"+regexp.QuoteMeta(name)+"$")),
+		Filters: make(client.Filters).Add("name", "^/"+regexp.QuoteMeta(name)+"$"),
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to list containers: %w", err)
 	}
 
-	if len(containers) == 0 {
+	if len(containers.Items) == 0 {
 		return "", nil
 	}
 
-	return containers[0].ID, nil
+	return containers.Items[0].ID, nil
 }
 
 // ListAllContainers returns all containers (running and stopped).
-// This is the typed version that returns types.Container slice.
-func (c *Client) ListAllContainers(ctx context.Context) ([]types.Container, error) {
-	return c.cli.ContainerList(ctx, container.ListOptions{All: true})
+func (c *Client) ListAllContainers(ctx context.Context) ([]container.Summary, error) {
+	result, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	return result.Items, err
 }
 
 // CreateContainerWithNetwork creates a new container with full network configuration.
@@ -939,65 +957,11 @@ func (c *Client) CreateContainerWithNetwork(
 	networkConfig *network.NetworkingConfig,
 	name string,
 ) (string, error) {
-	resp, err := c.cli.ContainerCreate(ctx, config, hostConfig, networkConfig, nil, name)
+	resp, err := c.cli.ContainerCreate(ctx, client.ContainerCreateOptions{Config: config, HostConfig: hostConfig, NetworkingConfig: networkConfig, Name: name})
 	if err != nil {
 		return "", fmt.Errorf("failed to create container: %w", err)
 	}
 	return resp.ID, nil
-}
-
-// GetAPIVersion returns the Docker API version string (e.g., "1.44").
-// Result is cached after first call for efficiency.
-func (c *Client) GetAPIVersion(ctx context.Context) (string, error) {
-	c.apiVersionMu.Lock()
-	defer c.apiVersionMu.Unlock()
-
-	// Return cached result if available
-	if c.apiVersionCache != "" {
-		return c.apiVersionCache, nil
-	}
-
-	version, err := c.cli.ServerVersion(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to get server version: %w", err)
-	}
-
-	c.apiVersionCache = version.APIVersion
-	return c.apiVersionCache, nil
-}
-
-// SupportsNetworkingConfig returns true if the Docker API supports
-// networking_config at container creation (API >= 1.44).
-// This determines whether static IPs can be set at creation or require
-// manual network connection post-creation.
-func (c *Client) SupportsNetworkingConfig(ctx context.Context) (bool, error) {
-	apiVersion, err := c.GetAPIVersion(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	// Parse version string (e.g., "1.44" -> major=1, minor=44)
-	parts := strings.Split(apiVersion, ".")
-	if len(parts) < 2 {
-		return false, fmt.Errorf("invalid API version format: %s", apiVersion)
-	}
-
-	major, err := strconv.Atoi(parts[0])
-	if err != nil {
-		return false, fmt.Errorf("invalid major version: %s", parts[0])
-	}
-
-	minor, err := strconv.Atoi(parts[1])
-	if err != nil {
-		return false, fmt.Errorf("invalid minor version: %s", parts[1])
-	}
-
-	// API >= 1.44 supports networking_config at creation
-	if major > 1 || (major == 1 && minor >= 44) {
-		return true, nil
-	}
-
-	return false, nil
 }
 
 // parseContainerIDFromCgroup extracts container ID from /proc/self/cgroup
@@ -1100,16 +1064,16 @@ type ExecCreateResponse struct {
 
 // ExecCreate creates an exec instance for a container
 func (c *Client) ExecCreate(ctx context.Context, containerID string, config ExecConfig) (*ExecCreateResponse, error) {
-	execConfig := container.ExecOptions{
+	execConfig := client.ExecCreateOptions{
 		Cmd:          config.Cmd,
 		AttachStdin:  config.AttachStdin,
 		AttachStdout: config.AttachStdout,
 		AttachStderr: config.AttachStderr,
-		Tty:          config.Tty,
+		TTY:          config.Tty,
 		Env:          config.Env,
 	}
 
-	resp, err := c.cli.ContainerExecCreate(ctx, containerID, execConfig)
+	resp, err := c.cli.ExecCreate(ctx, containerID, execConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create exec: %w", err)
 	}
@@ -1118,16 +1082,24 @@ func (c *Client) ExecCreate(ctx context.Context, containerID string, config Exec
 }
 
 // ExecAttach attaches to an exec instance and returns a hijacked connection
-func (c *Client) ExecAttach(ctx context.Context, execID string, tty bool) (types.HijackedResponse, error) {
-	return c.cli.ContainerExecAttach(ctx, execID, container.ExecStartOptions{Tty: tty})
+func (c *Client) ExecAttach(ctx context.Context, execID string, tty bool) (client.HijackedResponse, error) {
+	result, err := c.cli.ExecAttach(ctx, execID, client.ExecAttachOptions{TTY: tty})
+	return result.HijackedResponse, err
+}
+
+// ExecStartDetached starts an exec instance without attaching to it
+func (c *Client) ExecStartDetached(ctx context.Context, execID string) error {
+	_, err := c.cli.ExecStart(ctx, execID, client.ExecStartOptions{Detach: true})
+	return err
 }
 
 // ExecResize resizes the TTY of an exec instance
 func (c *Client) ExecResize(ctx context.Context, execID string, height, width uint) error {
-	return c.cli.ContainerExecResize(ctx, execID, container.ResizeOptions{
+	_, err := c.cli.ExecResize(ctx, execID, client.ExecResizeOptions{
 		Height: height,
 		Width:  width,
 	})
+	return err
 }
 
 // ContainerRef represents a minimal container reference for linking
@@ -1157,20 +1129,20 @@ type ImagePruneResult struct {
 // ListImages returns all images with usage information
 func (c *Client) ListImages(ctx context.Context) ([]ImageInfo, error) {
 	// Get all images
-	images, err := c.cli.ImageList(ctx, image.ListOptions{All: true})
+	images, err := c.cli.ImageList(ctx, client.ImageListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list images: %w", err)
 	}
 
 	// Get all containers to determine image usage
-	containers, err := c.cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	// Build image usage map: image_id (12 chars) -> list of container refs
 	imageUsage := make(map[string][]ContainerRef)
-	for _, ctr := range containers {
+	for _, ctr := range containers.Items {
 		imageID := normalizeImageID(ctr.ImageID)
 		imageUsage[imageID] = append(imageUsage[imageID], ContainerRef{
 			ID:   ctr.ID[:12],
@@ -1179,8 +1151,8 @@ func (c *Client) ListImages(ctx context.Context) ([]ImageInfo, error) {
 	}
 
 	// Build result
-	result := make([]ImageInfo, 0, len(images))
-	for _, img := range images {
+	result := make([]ImageInfo, 0, len(images.Items))
+	for _, img := range images.Items {
 		shortID := normalizeImageID(img.ID)
 		containerRefs := imageUsage[shortID]
 		if containerRefs == nil {
@@ -1213,7 +1185,7 @@ func (c *Client) ListImages(ctx context.Context) ([]ImageInfo, error) {
 
 // RemoveImage removes a Docker image
 func (c *Client) RemoveImage(ctx context.Context, imageID string, force bool) error {
-	_, err := c.cli.ImageRemove(ctx, imageID, image.RemoveOptions{
+	_, err := c.cli.ImageRemove(ctx, imageID, client.ImageRemoveOptions{
 		Force:         force,
 		PruneChildren: true,
 	})
@@ -1226,9 +1198,8 @@ func (c *Client) RemoveImage(ctx context.Context, imageID string, force bool) er
 // PruneImages removes all unused images
 func (c *Client) PruneImages(ctx context.Context) (*ImagePruneResult, error) {
 	// Use filters to prune ALL unused images (not just dangling)
-	report, err := c.cli.ImagesPrune(ctx, filters.NewArgs(
-		filters.Arg("dangling", "false"),
-	))
+	pruned, err := c.cli.ImagePrune(ctx, client.ImagePruneOptions{Filters: make(client.Filters).Add("dangling", "false")})
+	report := pruned.Report
 	if err != nil {
 		return nil, fmt.Errorf("failed to prune images: %w", err)
 	}
@@ -1314,8 +1285,8 @@ func networkInfoFromInspect(n network.Inspect) NetworkInfo {
 	}
 
 	subnet := ""
-	if len(n.IPAM.Config) > 0 {
-		subnet = n.IPAM.Config[0].Subnet
+	if len(n.IPAM.Config) > 0 && n.IPAM.Config[0].Subnet.IsValid() {
+		subnet = n.IPAM.Config[0].Subnet.String()
 	}
 
 	return NetworkInfo{
@@ -1334,47 +1305,55 @@ func networkInfoFromInspect(n network.Inspect) NetworkInfo {
 
 // buildCreateNetworkOptions maps the backend fields to Docker create options:
 // empty driver -> bridge; empty subnet -> no IPAM block (Docker auto-assigns).
-func buildCreateNetworkOptions(driver, subnet, gateway string, internal bool) network.CreateOptions {
+func buildCreateNetworkOptions(driver, subnet, gateway string, internal bool) (client.NetworkCreateOptions, error) {
 	if driver == "" {
 		driver = "bridge"
 	}
 
-	opts := network.CreateOptions{
+	opts := client.NetworkCreateOptions{
 		Driver:   driver,
 		Internal: internal,
 	}
 
 	if subnet != "" {
-		ipamConfig := network.IPAMConfig{Subnet: subnet}
+		prefix, err := netip.ParsePrefix(subnet)
+		if err != nil {
+			return opts, fmt.Errorf("invalid subnet %q: %w", subnet, err)
+		}
+		ipamConfig := network.IPAMConfig{Subnet: prefix}
 		if gateway != "" {
-			ipamConfig.Gateway = gateway
+			addr, err := netip.ParseAddr(gateway)
+			if err != nil {
+				return opts, fmt.Errorf("invalid gateway %q: %w", gateway, err)
+			}
+			ipamConfig.Gateway = addr
 		}
 		opts.IPAM = &network.IPAM{
 			Config: []network.IPAMConfig{ipamConfig},
 		}
 	}
 
-	return opts
+	return opts, nil
 }
 
 // ListNetworks returns all networks with connected container info
 func (c *Client) ListNetworks(ctx context.Context) ([]NetworkInfo, error) {
-	networks, err := c.cli.NetworkList(ctx, network.ListOptions{})
+	networks, err := c.cli.NetworkList(ctx, client.NetworkListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list networks: %w", err)
 	}
 
-	result := make([]NetworkInfo, 0, len(networks))
-	for _, net := range networks {
+	result := make([]NetworkInfo, 0, len(networks.Items))
+	for _, net := range networks.Items {
 		// NetworkList doesn't populate Containers - inspect to get them.
 		// On inspect failure, fall back to the (container-less) summary data.
-		inspected, err := c.cli.NetworkInspect(ctx, net.ID, network.InspectOptions{})
+		inspected, err := c.cli.NetworkInspect(ctx, net.ID, client.NetworkInspectOptions{})
 		if err != nil {
 			c.log.WithError(err).Warnf("Failed to inspect network %s, using summary data", net.Name)
-			result = append(result, networkInfoFromInspect(net))
+			result = append(result, networkInfoFromInspect(network.Inspect{Network: net.Network}))
 			continue
 		}
-		result = append(result, networkInfoFromInspect(inspected))
+		result = append(result, networkInfoFromInspect(inspected.Network))
 	}
 
 	return result, nil
@@ -1383,10 +1362,11 @@ func (c *Client) ListNetworks(ctx context.Context) ([]NetworkInfo, error) {
 // DeleteNetwork removes a Docker network
 func (c *Client) DeleteNetwork(ctx context.Context, networkID string, force bool) error {
 	// Get network to check if it's built-in and get name for error messages
-	net, err := c.cli.NetworkInspect(ctx, networkID, network.InspectOptions{})
+	inspected, err := c.cli.NetworkInspect(ctx, networkID, client.NetworkInspectOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to inspect network: %w", err)
 	}
+	net := inspected.Network
 
 	// Check if it's a built-in network
 	if builtinNetworks[net.Name] {
@@ -1401,14 +1381,14 @@ func (c *Client) DeleteNetwork(ctx context.Context, networkID string, force bool
 	// If force is true and there are connected containers, disconnect them first
 	if len(net.Containers) > 0 && force {
 		for containerID := range net.Containers {
-			if err := c.cli.NetworkDisconnect(ctx, networkID, containerID, true); err != nil {
+			if _, err := c.cli.NetworkDisconnect(ctx, networkID, client.NetworkDisconnectOptions{Container: containerID, Force: true}); err != nil {
 				c.log.WithError(err).Warnf("Failed to disconnect container %s from network %s", truncateID(containerID), net.Name)
 			}
 		}
 	}
 
 	// Remove the network
-	if err := c.cli.NetworkRemove(ctx, networkID); err != nil {
+	if _, err := c.cli.NetworkRemove(ctx, networkID, client.NetworkRemoveOptions{}); err != nil {
 		return fmt.Errorf("failed to remove network: %w", err)
 	}
 
@@ -1421,7 +1401,10 @@ func (c *Client) CreateNetwork(ctx context.Context, name, driver, subnet, gatewa
 		return nil, fmt.Errorf("network name is required")
 	}
 
-	opts := buildCreateNetworkOptions(driver, subnet, gateway, internal)
+	opts, err := buildCreateNetworkOptions(driver, subnet, gateway, internal)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create network: %w", err)
+	}
 
 	resp, err := c.cli.NetworkCreate(ctx, name, opts)
 	if err != nil {
@@ -1429,7 +1412,7 @@ func (c *Client) CreateNetwork(ctx context.Context, name, driver, subnet, gatewa
 	}
 
 	// NetworkCreate returns only an ID; inspect for the full shape.
-	inspected, err := c.cli.NetworkInspect(ctx, resp.ID, network.InspectOptions{})
+	inspected, err := c.cli.NetworkInspect(ctx, resp.ID, client.NetworkInspectOptions{})
 	if err != nil {
 		// Created successfully; don't fail the operation on a late inspect error.
 		c.log.WithError(err).Warnf("Created network %s but failed to inspect it", name)
@@ -1442,7 +1425,7 @@ func (c *Client) CreateNetwork(ctx context.Context, name, driver, subnet, gatewa
 		}, nil
 	}
 
-	info := networkInfoFromInspect(inspected)
+	info := networkInfoFromInspect(inspected.Network)
 	return &info, nil
 }
 
@@ -1454,10 +1437,11 @@ type NetworkPruneResult struct {
 
 // PruneNetworks removes all unused networks
 func (c *Client) PruneNetworks(ctx context.Context) (*NetworkPruneResult, error) {
-	report, err := c.cli.NetworksPrune(ctx, filters.Args{})
+	pruned, err := c.cli.NetworkPrune(ctx, client.NetworkPruneOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to prune networks: %w", err)
 	}
+	report := pruned.Report
 
 	networksRemoved := report.NetworksDeleted
 	if networksRemoved == nil {
@@ -1492,20 +1476,20 @@ type VolumeInfo struct {
 // ListVolumes returns all volumes with usage information
 func (c *Client) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
 	// Get all volumes
-	volumeListBody, err := c.cli.VolumeList(ctx, volume.ListOptions{})
+	volumeListBody, err := c.cli.VolumeList(ctx, client.VolumeListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list volumes: %w", err)
 	}
 
 	// Get all containers to determine volume usage
-	containers, err := c.cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list containers: %w", err)
 	}
 
 	// Build volume usage map: volume_name -> list of container refs
 	volumeUsage := make(map[string][]VolumeContainerInfo)
-	for _, ctr := range containers {
+	for _, ctr := range containers.Items {
 		for _, mount := range ctr.Mounts {
 			if mount.Type == "volume" && mount.Name != "" {
 				volumeUsage[mount.Name] = append(volumeUsage[mount.Name], VolumeContainerInfo{
@@ -1517,8 +1501,8 @@ func (c *Client) ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
 	}
 
 	// Build result
-	result := make([]VolumeInfo, 0, len(volumeListBody.Volumes))
-	for _, vol := range volumeListBody.Volumes {
+	result := make([]VolumeInfo, 0, len(volumeListBody.Items))
+	for _, vol := range volumeListBody.Items {
 		containerRefs := volumeUsage[vol.Name]
 		if containerRefs == nil {
 			containerRefs = []VolumeContainerInfo{}
@@ -1553,7 +1537,7 @@ func (c *Client) DeleteVolume(ctx context.Context, volumeName string, force bool
 	if volumeName == "" {
 		return fmt.Errorf("volume name cannot be empty")
 	}
-	err := c.cli.VolumeRemove(ctx, volumeName, force)
+	_, err := c.cli.VolumeRemove(ctx, volumeName, client.VolumeRemoveOptions{Force: force})
 	if err != nil {
 		return fmt.Errorf("failed to delete volume: %w", err)
 	}
@@ -1570,13 +1554,14 @@ type VolumePruneResult struct {
 // PruneVolumes removes all unused volumes (including named volumes)
 func (c *Client) PruneVolumes(ctx context.Context) (*VolumePruneResult, error) {
 	// Use "all=true" filter to prune ALL unused volumes, not just anonymous ones
-	pruneFilters := filters.NewArgs()
+	pruneFilters := make(client.Filters)
 	pruneFilters.Add("all", "true")
 
-	report, err := c.cli.VolumesPrune(ctx, pruneFilters)
+	pruned, err := c.cli.VolumePrune(ctx, client.VolumePruneOptions{Filters: pruneFilters})
 	if err != nil {
 		return nil, fmt.Errorf("failed to prune volumes: %w", err)
 	}
+	report := pruned.Report
 
 	volumesRemoved := report.VolumesDeleted
 	if volumesRemoved == nil {

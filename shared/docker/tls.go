@@ -6,25 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
-
-// CreateTLSClient creates a Docker client with TLS configuration from PEM-encoded certificates
-// This is the proven, battle-tested TLS configuration from stats-service
-func CreateTLSClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client.Client, error) {
-	tlsOpt, err := createTLSOption(caCertPEM, certPEM, keyPEM)
-	if err != nil {
-		return nil, err
-	}
-
-	return client.NewClientWithOpts(
-		client.WithHost(hostAddress),
-		client.WithAPIVersionNegotiation(),
-		tlsOpt,
-	)
-}
 
 func createTLSOption(caCertPEM, certPEM, keyPEM string) (client.Opt, error) {
 	// Parse CA certificate
@@ -68,7 +54,6 @@ func newTLSTransport(tlsConfig *tls.Config) *http.Transport {
 func CreateLocalClient() (*client.Client, error) {
 	return client.NewClientWithOpts(
 		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
 	)
 }
 
@@ -76,8 +61,7 @@ func CreateLocalClient() (*client.Client, error) {
 // If TLS credentials are provided, they will be used. Otherwise, plain TCP.
 func CreateRemoteClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client.Client, error) {
 	clientOpts := []client.Opt{
-		client.WithHost(hostAddress),
-		client.WithAPIVersionNegotiation(),
+		client.WithHost(daemonHost(hostAddress)),
 	}
 
 	// If TLS certificates provided, configure TLS
@@ -90,4 +74,16 @@ func CreateRemoteClient(hostAddress, caCertPEM, certPEM, keyPEM string) (*client
 	}
 
 	return client.NewClientWithOpts(clientOpts...)
+}
+
+// daemonHost spells http:// and https:// hosts as tcp://, which the client treats the same way:
+// TLS comes from the transport. Its raw dialer, used by PinnedClient and hijacked streams, knows
+// only socket schemes and would otherwise dial in cleartext or not at all.
+func daemonHost(host string) string {
+	for _, scheme := range []string{"http://", "https://"} {
+		if rest, ok := strings.CutPrefix(host, scheme); ok {
+			return "tcp://" + rest
+		}
+	}
+	return host
 }

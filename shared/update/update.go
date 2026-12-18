@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/jsonmessage"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
+	"github.com/moby/moby/api/types/jsonstream"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -53,6 +53,10 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 		req.HealthTimeout = 120
 	}
 
+	if err := sharedDocker.NegotiateAPIVersion(ctx, u.cli); err != nil {
+		return u.failResult(containerID, err)
+	}
+
 	// Step 1: Pull new image with layer progress
 	u.sendProgress(StagePulling, fmt.Sprintf("Pulling image %s", newImage))
 
@@ -62,7 +66,8 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	// Step 2: Inspect container to get configuration
 	u.sendProgress(StageConfiguring, "Reading container configuration")
-	oldContainer, err := u.cli.ContainerInspect(ctx, containerID)
+	oldContainerResult, err := u.cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	oldContainer := oldContainerResult.Container
 	if err != nil {
 		return u.failResult(containerID, fmt.Errorf("failed to inspect container: %w", err))
 	}
@@ -103,7 +108,11 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	}
 
 	// Step 5: Extract and transform config using struct copy
-	extractedConfig, err := ExtractConfig(ctx, u.cli, u.log, &oldContainer, newImage, oldImageLabels, newImageLabels, oldImageEnv, u.options.IsPodman)
+	mac, err := readConfiguredMAC(ctx, u.cli, oldContainerResult)
+	if err != nil {
+		return u.failResult(containerID, fmt.Errorf("read the configured MAC address: %w", err))
+	}
+	extractedConfig, err := ExtractConfig(ctx, u.cli, u.log, &oldContainer, mac, newImage, oldImageLabels, newImageLabels, oldImageEnv, u.options.IsPodman)
 	if err != nil {
 		return u.failResult(containerID, err)
 	}
@@ -120,19 +129,19 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	primaryAtCreate := extractedConfig.PrimaryAttach == PrimaryAttachAtCreate ||
 		(extractedConfig.PrimaryAttach == PrimaryAttachByAPI && u.options.SupportsNetworkingConfig)
-	var createNetworkConfig *network.NetworkingConfig
-	if primaryAtCreate {
-		createNetworkConfig = extractedConfig.NetworkingConfig
-	}
 
-	newContainerResp, err := u.cli.ContainerCreate(
-		ctx,
-		extractedConfig.Config,
-		extractedConfig.HostConfig,
-		createNetworkConfig,
-		nil,
-		containerName,
-	)
+	createOpts := client.ContainerCreateOptions{
+		Config:           extractedConfig.Config,
+		HostConfig:       extractedConfig.HostConfig,
+		NetworkingConfig: createNetworkingConfig(extractedConfig, primaryAtCreate, u.cli.ClientVersion()),
+		Name:             containerName,
+	}
+	var newContainerResp client.ContainerCreateResult
+	if len(extractedConfig.MacAddress) > 0 && versions.LessThan(u.cli.ClientVersion(), sharedDocker.FirstAPIWithEndpointMAC) {
+		newContainerResp, err = u.createWithLegacyMAC(ctx, createOpts, extractedConfig.MacAddress)
+	} else {
+		newContainerResp, err = u.cli.ContainerCreate(ctx, createOpts)
+	}
 	if err != nil {
 		return u.rollback(ctx, containerID, fmt.Errorf("failed to create container: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 	}
@@ -145,9 +154,9 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 		for networkName, endpointConfig := range extractedConfig.NetworkingConfig.EndpointsConfig {
 			if !primaryAtCreate {
 				u.log.Debugf("Connecting primary network post-creation: %s", networkName)
-				if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
+				if _, err := u.cli.NetworkConnect(ctx, networkName, client.NetworkConnectOptions{Container: newContainerID, EndpointConfig: endpointConfig}); err != nil {
 					u.log.WithError(err).Errorf("Failed to connect primary network %s", networkName)
-					u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+					u.cli.ContainerRemove(ctx, newContainerID, client.ContainerRemoveOptions{Force: true})
 					return u.rollback(ctx, containerID, fmt.Errorf("failed to connect primary network: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 				}
 			}
@@ -157,7 +166,7 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	for networkName, endpointConfig := range extractedConfig.AdditionalNets {
 		u.log.Debugf("Connecting to additional network: %s", networkName)
-		if err := u.cli.NetworkConnect(ctx, networkName, newContainerID, endpointConfig); err != nil {
+		if _, err := u.cli.NetworkConnect(ctx, networkName, client.NetworkConnectOptions{Container: newContainerID, EndpointConfig: endpointConfig}); err != nil {
 			u.log.WithError(err).Warnf("Failed to connect to network %s (continuing)", networkName)
 			continue
 		}
@@ -166,14 +175,14 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 	if err := u.verifyStaticIPs(ctx, newContainerID, staticIPs); err != nil {
 		u.log.WithError(err).Error("New container lost its static network config, rolling back")
-		u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+		u.cli.ContainerRemove(ctx, newContainerID, client.ContainerRemoveOptions{Force: true})
 		return u.rollback(ctx, containerID, err, backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 	}
 
 	// Step 8: Start new container
 	u.sendProgress(StageStarting, "Starting new container")
-	if err := u.cli.ContainerStart(ctx, newContainerID, container.StartOptions{}); err != nil {
-		u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+	if _, err := u.cli.ContainerStart(ctx, newContainerID, client.ContainerStartOptions{}); err != nil {
+		u.cli.ContainerRemove(ctx, newContainerID, client.ContainerRemoveOptions{Force: true})
 		return u.rollback(ctx, containerID, fmt.Errorf("failed to start container: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 	}
 
@@ -182,8 +191,8 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	if err := WaitForHealthy(ctx, u.cli, u.log, newContainerID, req.HealthTimeout); err != nil {
 		u.log.WithError(err).Warn("Health check failed, rolling back")
 		stopTimeout := req.StopTimeout
-		u.cli.ContainerStop(ctx, newContainerID, container.StopOptions{Timeout: &stopTimeout})
-		u.cli.ContainerRemove(ctx, newContainerID, container.RemoveOptions{Force: true})
+		u.cli.ContainerStop(ctx, newContainerID, client.ContainerStopOptions{Timeout: &stopTimeout})
+		u.cli.ContainerRemove(ctx, newContainerID, client.ContainerRemoveOptions{Force: true})
 		return u.rollback(ctx, containerID, fmt.Errorf("health check failed: %w", err), backupName, containerName, wasRunning, dependentContainers, req.StopTimeout)
 	}
 
@@ -192,7 +201,7 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	if !wasRunning {
 		u.log.Info("Container was stopped before update, restoring stopped state")
 		stopTimeout := req.StopTimeout
-		if err := u.cli.ContainerStop(ctx, newContainerID, container.StopOptions{Timeout: &stopTimeout}); err != nil {
+		if _, err := u.cli.ContainerStop(ctx, newContainerID, client.ContainerStopOptions{Timeout: &stopTimeout}); err != nil {
 			u.log.WithError(err).Warn("Failed to stop container after update (was originally stopped)")
 			// Continue anyway - update succeeded, just state restoration failed
 		}
@@ -237,7 +246,7 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 
 // pullImageWithProgress pulls a Docker image with layer progress reporting.
 func (u *Updater) pullImageWithProgress(ctx context.Context, req UpdateRequest) error {
-	pullOpts := image.PullOptions{}
+	pullOpts := client.ImagePullOptions{}
 	if req.RegistryAuth != nil && req.RegistryAuth.Username != "" {
 		authConfig := registry.AuthConfig{
 			Username: req.RegistryAuth.Username,
@@ -282,7 +291,7 @@ func (u *Updater) pullImageWithProgress(ctx context.Context, req UpdateRequest) 
 			continue
 		}
 
-		var msg jsonmessage.JSONMessage
+		var msg jsonstream.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
@@ -563,7 +572,7 @@ func (u *Updater) recoverFromBackupFailure(
 	if !wasRunning || u.isRunning(ctx, containerID, true) {
 		return result
 	}
-	if err := u.cli.ContainerStart(ctx, containerID, container.StartOptions{}); err != nil {
+	if _, err := u.cli.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
 		u.log.WithError(err).Errorf("CRITICAL: Failed to restart %s after backup failure", containerName)
 		result.Error = fmt.Sprintf("%s (restart also failed: %v)", result.Error, err)
 	}
@@ -571,7 +580,8 @@ func (u *Updater) recoverFromBackupFailure(
 }
 
 func (u *Updater) isRunning(ctx context.Context, containerID string, fallback bool) bool {
-	inspect, err := u.cli.ContainerInspect(ctx, containerID)
+	inspectResult, err := u.cli.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	inspect := inspectResult.Container
 	if err != nil || inspect.State == nil {
 		u.log.WithError(err).Warnf("Cannot read state of %s", truncateID(containerID))
 		return fallback
@@ -585,4 +595,15 @@ func withDependentsNotRecovered(result *UpdateResult, names []string) *UpdateRes
 		result.Error = fmt.Sprintf("%s (dependents not recovered: %s)", result.Error, strings.Join(names, ", "))
 	}
 	return result
+}
+
+// createWithLegacyMAC creates the container on a daemon below API 1.44, which reads the MAC only
+// from the top-level field.
+func (u *Updater) createWithLegacyMAC(ctx context.Context, opts client.ContainerCreateOptions, mac network.HardwareAddr) (client.ContainerCreateResult, error) {
+	legacy, err := sharedDocker.LegacyMACClient(u.cli, mac, nil)
+	if err != nil {
+		return client.ContainerCreateResult{}, err
+	}
+	defer legacy.Close()
+	return legacy.ContainerCreate(ctx, opts)
 }

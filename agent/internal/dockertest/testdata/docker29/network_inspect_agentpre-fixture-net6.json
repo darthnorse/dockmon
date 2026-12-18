@@ -1,0 +1,57 @@
+{
+    "Name": "agentpre-fixture-net6",
+    "Id": "9d79f41a14a1a8d5a4da09851eb05291c6c4ffc0dd6838705084068fe1afbc02",
+    "Created": "2026-12-10T08:27:39.298558423-07:00",
+    "Scope": "local",
+    "Driver": "bridge",
+    "EnableIPv4": true,
+    "EnableIPv6": true,
+    "IPAM": {
+        "Driver": "default",
+        "Options": {},
+        "Config": [
+            {
+                "Subnet": "172.31.251.0/24",
+                "IPRange": "",
+                "Gateway": "172.31.251.1"
+            },
+            {
+                "Subnet": "fd00:dead:beef::/64",
+                "IPRange": "",
+                "Gateway": "fd00:dead:beef::1"
+            }
+        ]
+    },
+    "Internal": false,
+    "Attachable": false,
+    "Ingress": false,
+    "ConfigFrom": {
+        "Network": ""
+    },
+    "ConfigOnly": false,
+    "Options": {},
+    "Labels": {},
+    "Containers": {
+        "cb5ec9b272e2b3391dd3d8bf676e30a9261d809c553363744675a1143f5c8891": {
+            "Name": "agentpre-fixture-static",
+            "EndpointID": "9494a48aefc43e896db8a2e48ec9dee01a049082b0ace152040c26536461303b",
+            "MacAddress": "9e:a7:7d:08:fc:16",
+            "IPv4Address": "172.31.251.2/24",
+            "IPv6Address": "fd00:dead:beef::2/64"
+        }
+    },
+    "Status": {
+        "IPAM": {
+            "Subnets": {
+                "172.31.251.0/24": {
+                    "IPsInUse": 4,
+                    "DynamicIPsAvailable": 252
+                },
+                "fd00:dead:beef::/64": {
+                    "IPsInUse": 3,
+                    "DynamicIPsAvailable": 18446744073709551613
+                }
+            }
+        }
+    }
+}

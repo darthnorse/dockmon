@@ -2,12 +2,22 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
 	"github.com/docker/go-connections/tlsconfig"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -154,11 +164,8 @@ func TestDockerCLI_InitializeWithRemoteHost(t *testing.T) {
 	assert.Contains(t, dockerClient.DaemonHost(), "10.0.0.1:2376")
 }
 
-func TestCreateComposeService_NoDockerDaemon(t *testing.T) {
-	// End-to-end test of createComposeService with registry credentials.
-	// Uses a Unix socket that doesn't exist, so Initialize succeeds but
-	// any actual Docker API call would fail. This tests the full setup
-	// path without needing a running daemon.
+func TestCreateComposeService_RegistryCredentials(t *testing.T) {
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
 	svc := newTestService()
 
 	req := DeployRequest{
@@ -178,7 +185,7 @@ func TestCreateComposeService_NoDockerDaemon(t *testing.T) {
 		},
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
@@ -206,7 +213,7 @@ func TestCreateComposeService_NoDockerDaemon(t *testing.T) {
 }
 
 func TestCreateComposeService_NoCreds(t *testing.T) {
-	// Verify createComposeService works without registry credentials.
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
 	svc := newTestService()
 
 	req := DeployRequest{
@@ -214,7 +221,7 @@ func TestCreateComposeService_NoCreds(t *testing.T) {
 		ProjectName:  "test-project",
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
@@ -223,22 +230,114 @@ func TestCreateComposeService_NoCreds(t *testing.T) {
 }
 
 func TestCreateComposeService_RemoteHost(t *testing.T) {
-	// Verify createComposeService configures remote Docker host correctly.
+	daemon := newFakeDaemon(t)
 	svc := newTestService()
 
 	req := DeployRequest{
 		DeploymentID: "test-deploy",
 		ProjectName:  "test-project",
-		DockerHost:   "tcp://192.168.1.50:2376",
+		DockerHost:   daemon.host(),
 	}
 
-	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req)
+	composeService, cli, tlsFiles, err := svc.createComposeService(context.Background(), req, nil)
 	require.NoError(t, err)
 	require.NotNil(t, composeService)
 	require.NotNil(t, cli)
 	assert.Nil(t, tlsFiles, "TLS files should be nil when no certs provided")
 	defer cli.Client().Close()
 
-	// Verify remote host was configured
-	assert.Contains(t, cli.Client().DaemonHost(), "192.168.1.50:2376")
+	assert.Equal(t, daemon.host(), cli.Client().DaemonHost())
+	assert.Equal(t, fakeDaemonAPIVersion, cli.Client().ClientVersion(), "the client is negotiated before compose uses it")
+}
+
+func TestCreateComposeService_EngineBelowMinimumAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", "1.39")
+		_, _ = io.WriteString(w, "OK")
+	}))
+	t.Cleanup(srv.Close)
+
+	_, _, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		DockerHost:   "tcp://" + srv.Listener.Addr().String(),
+	}, nil)
+	require.ErrorIs(t, err, sharedDocker.ErrEngineTooOld)
+}
+
+func TestCreateComposeService_UnreachableDaemon(t *testing.T) {
+	_, _, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		DockerHost:   "tcp://127.0.0.1:1",
+	}, nil)
+	require.Error(t, err)
+}
+
+func TestCreateComposeService_KeepsAmbientCredentialHelpers(t *testing.T) {
+	writeDockerConfig(t, `{"credsStore":"desktop","credHelpers":{"registry.example:5000":"ecr-login"}}`)
+	t.Setenv("DOCKER_HOST", newFakeDaemon(t).host())
+	svc := newTestService()
+
+	_, cli, _, err := svc.createComposeService(context.Background(), DeployRequest{
+		DeploymentID: "test-deploy",
+		ProjectName:  "test-project",
+		RegistryCredentials: []RegistryCredential{
+			{RegistryURL: "registry.example:5000", Username: "u", Password: "p"},
+		},
+	}, nil)
+	require.NoError(t, err)
+	defer cli.Client().Close()
+
+	configFile := cli.ConfigFile()
+	assert.Empty(t, configFile.CredentialsStore)
+	assert.Equal(t, map[string]string{"registry.example:5000": "ecr-login"}, configFile.CredentialHelpers)
+	assert.Equal(t, "u", configFile.AuthConfigs["registry.example:5000"].Username)
+}
+
+func TestCreateComposeService_LegacyEngineGetsTheTopLevelMAC(t *testing.T) {
+	for _, tc := range []struct {
+		apiVersion string
+		wantMAC    bool
+	}{{"1.43", true}, {"1.44", false}} {
+		t.Run(tc.apiVersion, func(t *testing.T) {
+			var createBody map[string]any
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Api-Version", tc.apiVersion)
+				if strings.HasSuffix(r.URL.Path, "/containers/create") {
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&createBody))
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, `{"Id":"abc","Warnings":[]}`)
+					return
+				}
+				_, _ = io.WriteString(w, "OK")
+			}))
+			t.Cleanup(srv.Close)
+
+			_, cli, _, err := newTestService().createComposeService(context.Background(), DeployRequest{
+				DeploymentID: "test-deploy",
+				ProjectName:  "test-project",
+				DockerHost:   "tcp://" + srv.Listener.Addr().String(),
+			}, nil)
+			require.NoError(t, err)
+			defer cli.Client().Close()
+
+			mac, err := net.ParseMAC("02:42:ac:11:00:99")
+			require.NoError(t, err)
+			_, err = cli.Client().ContainerCreate(context.Background(), client.ContainerCreateOptions{
+				Config:     &container.Config{Image: "app:1"},
+				HostConfig: &container.HostConfig{NetworkMode: "app_default"},
+				NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
+					"app_default": {MacAddress: network.HardwareAddr(mac)},
+				}},
+			})
+			require.NoError(t, err)
+
+			if tc.wantMAC {
+				assert.Equal(t, "02:42:ac:11:00:99", createBody["MacAddress"])
+			} else {
+				assert.NotContains(t, createBody, "MacAddress")
+			}
+		})
+	}
 }

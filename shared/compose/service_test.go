@@ -26,54 +26,54 @@ func TestFirstStrayBindSource(t *testing.T) {
 		{
 			name: "only rewritten bind mounts (host paths)",
 			project: &types.Project{Services: types.Services{
-				"web": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"web": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeBind, Source: "/opt/dockmon/data/stacks/myproj/data"},
-				}},
+				}}},
 			}},
 			want: "",
 		},
 		{
 			name: "stray container-internal bind source",
 			project: &types.Project{Services: types.Services{
-				"web": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"web": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeBind, Source: "/app/data/stacks/myproj/data"},
-				}},
+				}}},
 			}},
 			want: "/app/data/stacks/myproj/data",
 		},
 		{
 			name: "user-provided absolute path outside stacks tree is allowed",
 			project: &types.Project{Services: types.Services{
-				"web": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"web": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeBind, Source: "/etc/ssl/certs"},
-				}},
+				}}},
 			}},
 			want: "",
 		},
 		{
 			name: "named volumes ignored",
 			project: &types.Project{Services: types.Services{
-				"db": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"db": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeVolume, Source: "pgdata"},
-				}},
+				}}},
 			}},
 			want: "",
 		},
 		{
 			name: "sibling path under /app/data not flagged (not under /app/data/stacks)",
 			project: &types.Project{Services: types.Services{
-				"web": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"web": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeBind, Source: "/app/data-other/something"},
-				}},
+				}}},
 			}},
 			want: "",
 		},
 		{
 			name: "non-absolute bind source flagged (compose-go resolution failure)",
 			project: &types.Project{Services: types.Services{
-				"web": types.ServiceConfig{Volumes: []types.ServiceVolumeConfig{
+				"web": types.ServiceConfig{ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{Type: types.VolumeTypeBind, Source: "./data"},
-				}},
+				}}},
 			}},
 			want: "./data",
 		},
@@ -169,13 +169,13 @@ func TestRewriteBindMountPaths(t *testing.T) {
 				Services: types.Services{
 					tt.svcName: {
 						Name: tt.svcName,
-						Volumes: []types.ServiceVolumeConfig{
+						ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 							{
 								Type:   tt.volType,
 								Source: tt.sourceIn,
 								Target: tt.target,
 							},
-						},
+						}},
 					},
 				},
 			}
@@ -196,7 +196,7 @@ func TestRewriteBindMountPaths_MultipleServicesAndVolumes(t *testing.T) {
 		Services: types.Services{
 			"web": {
 				Name: "web",
-				Volumes: []types.ServiceVolumeConfig{
+				ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{
 						Type:   types.VolumeTypeBind,
 						Source: "/app/data/stacks/mystack/config",
@@ -207,11 +207,11 @@ func TestRewriteBindMountPaths_MultipleServicesAndVolumes(t *testing.T) {
 						Source: "cache",
 						Target: "/cache",
 					},
-				},
+				}},
 			},
 			"worker": {
 				Name: "worker",
-				Volumes: []types.ServiceVolumeConfig{
+				ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{
 						Type:   types.VolumeTypeBind,
 						Source: "/app/data/stacks/mystack/data",
@@ -222,7 +222,7 @@ func TestRewriteBindMountPaths_MultipleServicesAndVolumes(t *testing.T) {
 						Source: "/host/logs",
 						Target: "/logs",
 					},
-				},
+				}},
 			},
 		},
 	}
@@ -268,12 +268,12 @@ func TestRewriteBindMountPaths_TmpfsUnchanged(t *testing.T) {
 		Services: types.Services{
 			"web": {
 				Name: "web",
-				Volumes: []types.ServiceVolumeConfig{
+				ContainerSpec: types.ContainerSpec{Volumes: []types.ServiceVolumeConfig{
 					{
 						Type:   types.VolumeTypeTmpfs,
 						Target: "/tmp",
 					},
-				},
+				}},
 			},
 		},
 	}

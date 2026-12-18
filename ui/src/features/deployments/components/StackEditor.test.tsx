@@ -47,7 +47,7 @@ beforeEach(() => {
     isLoading: false,
     error: null,
     recheck: vi.fn(),
-  } as any)
+  })
 })
 
 describe('StackEditor env files', () => {
@@ -249,11 +249,11 @@ describe('StackEditor deploy guard (discussion #236)', () => {
     const recheck = vi.fn().mockRejectedValue(composeErr)
     vi.mocked(usePortConflictsModule.usePortConflicts).mockReturnValue({
       conflicts: [], isLoading: false, error: null, recheck,
-    } as any)
+    })
 
     // A single host auto-selects, enabling the Deploy button.
     const hosts = [{ id: 'host-1', name: 'prod', status: 'online' }]
-    render(<StackEditor selectedStackName="myapp" hosts={hosts as any} onStackChange={vi.fn()} />)
+    render(<StackEditor selectedStackName="myapp" hosts={hosts} onStackChange={vi.fn()} />)
 
     await user.click(await screen.findByRole('button', { name: /deploy/i }))
 
@@ -271,10 +271,10 @@ describe('StackEditor deploy guard (discussion #236)', () => {
     const recheck = vi.fn().mockRejectedValue(new ApiError('Host not available for port check', 409))
     vi.mocked(usePortConflictsModule.usePortConflicts).mockReturnValue({
       conflicts: [], isLoading: false, error: null, recheck,
-    } as any)
+    })
 
     const hosts = [{ id: 'host-1', name: 'prod', status: 'online' }]
-    render(<StackEditor selectedStackName="myapp" hosts={hosts as any} onStackChange={vi.fn()} />)
+    render(<StackEditor selectedStackName="myapp" hosts={hosts} onStackChange={vi.fn()} />)
 
     await user.click(await screen.findByRole('button', { name: /deploy/i }))
 

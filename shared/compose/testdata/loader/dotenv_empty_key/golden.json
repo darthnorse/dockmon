@@ -1,0 +1,3 @@
+{
+  "error": "failed to parse .env file: invalid syntax on line 2 (check quotes and ${...} references)"
+}

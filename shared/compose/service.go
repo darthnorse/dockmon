@@ -5,25 +5,30 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/compose-spec/compose-go/v2/cli"
+	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/compose-spec/compose-go/v2/types"
+	sharedDocker "github.com/darthnorse/dockmon-shared/docker"
 	dockercli "github.com/docker/cli/cli/command"
 	clitypes "github.com/docker/cli/cli/config/types"
 	"github.com/docker/cli/cli/flags"
-	"github.com/docker/compose/v2/pkg/api"
-	"github.com/docker/compose/v2/pkg/compose"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/jsonmessage"
+	"github.com/docker/compose/v5/pkg/api"
+	"github.com/docker/compose/v5/pkg/compose"
 	"github.com/docker/go-connections/tlsconfig"
+	"github.com/moby/moby/api/types/jsonstream"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
+	"github.com/moby/moby/client/pkg/jsonmessage"
+	"github.com/moby/moby/client/pkg/versions"
 	"github.com/sirupsen/logrus"
 )
 
@@ -106,6 +111,18 @@ func healthTimeoutOrDefault(timeout int) int {
 		return defaultHealthTimeout
 	}
 	return timeout
+}
+
+// buildableImages returns the images a service of the project builds. docker compose ignores a
+// failed pull of such an image, since the build produces it.
+func buildableImages(project *types.Project) map[string]bool {
+	images := map[string]bool{}
+	for _, svc := range project.Services {
+		if svc.Build != nil && svc.Image != "" {
+			images[svc.Image] = true
+		}
+	}
+	return images
 }
 
 // collectServiceInfo extracts service names and image names from a compose project
@@ -265,7 +282,18 @@ func (s *Service) Teardown(ctx context.Context, req DeployRequest) *DeployResult
 // If registry credentials are provided, they are configured on the CLI
 // so that compose can authenticate when pulling images from private registries.
 // For remote Docker hosts, TLS certs are written to temp files (cleaned up by caller).
-func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (api.Compose, *dockercli.DockerCli, *TLSFiles, error) {
+func (s *Service) createComposeService(ctx context.Context, req DeployRequest, project *types.Project) (_ api.Compose, _ *dockercli.DockerCli, _ *TLSFiles, err error) {
+	var tlsFiles *TLSFiles
+	var apiClient client.APIClient
+	defer func() {
+		if err != nil {
+			if apiClient != nil {
+				apiClient.Close()
+			}
+			tlsFiles.Cleanup(s.log)
+		}
+	}()
+
 	cli, err := dockercli.NewDockerCli(
 		dockercli.WithOutputStream(os.Stdout),
 		dockercli.WithErrorStream(os.Stderr),
@@ -277,7 +305,6 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 	opts := flags.NewClientOptions()
 
 	// Configure remote Docker host if specified
-	var tlsFiles *TLSFiles
 	if req.DockerHost != "" {
 		opts.Hosts = []string{req.DockerHost}
 
@@ -300,10 +327,28 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 		s.logInfo("Configuring remote Docker host", logrus.Fields{"host": req.DockerHost})
 	}
 
-	if err := cli.Initialize(opts); err != nil {
-		if tlsFiles != nil {
-			tlsFiles.Cleanup(s.log)
+	// Built here rather than by Initialize, whose lazy client exits the process on failure.
+	apiClient, err = dockercli.NewAPIClientFromFlags(opts, cli.ConfigFile())
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create Docker client: %w", err)
+	}
+	if err := sharedDocker.NegotiateAPIVersion(ctx, apiClient); err != nil {
+		return nil, nil, nil, err
+	}
+	if base, ok := apiClient.(*client.Client); ok && versions.LessThan(base.ClientVersion(), sharedDocker.FirstAPIWithEndpointMAC) {
+		macs, err := serviceMACs(project)
+		if err != nil {
+			return nil, nil, nil, err
 		}
+		legacy, err := sharedDocker.LegacyMACClient(base, nil, macs)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		base.Close()
+		apiClient = legacy
+	}
+
+	if err := cli.Initialize(opts, dockercli.WithAPIClient(apiClient)); err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize Docker CLI: %w", err)
 	}
 
@@ -335,7 +380,10 @@ func (s *Service) createComposeService(ctx context.Context, req DeployRequest) (
 		s.logInfo("Registry credentials configured for compose", logrus.Fields{"count": len(req.RegistryCredentials)})
 	}
 
-	composeService := compose.NewComposeService(cli)
+	composeService, err := compose.NewComposeService(cli)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create compose service: %w", err)
+	}
 	return composeService, cli, tlsFiles, nil
 }
 
@@ -357,19 +405,16 @@ func (s *Service) loadProject(ctx context.Context, composeFile, projectName stri
 		cli.WithProfiles(profiles),
 	}
 
-	// Load .env file manually and pass via WithEnv for reliable interpolation
-	// This bypasses compose-go's WithDotEnv which can have issues with file loading
 	if _, err := os.Stat(envFile); err == nil {
 		s.logInfo("Loading .env file for compose", logrus.Fields{"path": envFile})
 
 		envVars, loadErr := loadEnvFile(envFile)
 		if loadErr != nil {
-			s.logWarn("Failed to parse .env file", logrus.Fields{"error": loadErr.Error()})
-		} else {
-			s.logInfo("Loaded env vars from .env", logrus.Fields{"count": len(envVars)})
-			if len(envVars) > 0 {
-				opts = append(opts, cli.WithEnv(envVars))
-			}
+			return nil, fmt.Errorf("failed to parse .env file: %w", loadErr)
+		}
+		s.logInfo("Loaded env vars from .env", logrus.Fields{"count": len(envVars)})
+		if len(envVars) > 0 {
+			opts = append(opts, cli.WithEnv(envVars))
 		}
 	} else {
 		s.logDebug("No .env file found", logrus.Fields{"path": envFile})
@@ -456,34 +501,31 @@ func (s *Service) rewriteBindMountPaths(project *types.Project, containerWorking
 	}
 }
 
-// loadEnvFile reads a .env file and returns KEY=VALUE strings for compose interpolation
+// loadEnvFile parses a .env file with docker compose's rules (quotes, export, spacing, ${VAR}
+// expansion) and returns KEY=VALUE strings for interpolation. The host environment is not consulted.
 func loadEnvFile(path string) ([]string, error) {
-	content, err := os.ReadFile(path)
+	vars, err := dotenv.GetEnvFromFile(map[string]string{}, []string{path})
 	if err != nil {
-		return nil, err
+		return nil, redactDotenvError(err)
 	}
-
-	var envVars []string
-	scanner := bufio.NewScanner(strings.NewReader(string(content)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		// Must have KEY=VALUE format
-		idx := strings.Index(line, "=")
-		if idx <= 0 {
-			continue
-		}
-
-		// Add the full KEY=VALUE string
-		envVars = append(envVars, line)
+	envVars := make([]string, 0, len(vars))
+	for k, v := range vars {
+		envVars = append(envVars, k+"="+v)
 	}
+	return envVars, nil
+}
 
-	return envVars, scanner.Err()
+var dotenvErrorLine = regexp.MustCompile(`^line \d+`)
+
+// redactDotenvError keeps only the line number: dotenv errors quote the offending value, which may
+// be a secret, and deploy errors are shown to users who may not view .env contents.
+func redactDotenvError(err error) error {
+	if inner := errors.Unwrap(err); inner != nil {
+		if line := dotenvErrorLine.FindString(inner.Error()); line != "" {
+			return fmt.Errorf("invalid syntax on %s (check quotes and ${...} references)", line)
+		}
+	}
+	return errors.New("the file could not be read or parsed")
 }
 
 // applyComposeLabels sets the required CustomLabels for compose to track containers
@@ -502,7 +544,7 @@ func (s *Service) applyComposeLabels(project *types.Project) {
 }
 
 // pullProjectImages pulls images with progress reporting
-func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, credentials []RegistryCredential) error {
+func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, buildable map[string]bool, credentials []RegistryCredential) error {
 	pullMsg := fmt.Sprintf("Pulling %d image(s)...", len(imageNames))
 	if len(imageNames) <= 3 {
 		pullMsg = fmt.Sprintf("Pulling image(s): %s", strings.Join(imageNames, ", "))
@@ -513,7 +555,7 @@ func (s *Service) pullProjectImages(ctx context.Context, imageNames []string, cr
 		Message:  pullMsg,
 	})
 
-	if err := s.pullImagesWithProgress(ctx, imageNames, credentials); err != nil {
+	if err := s.pullImagesWithProgress(ctx, imageNames, buildable, credentials); err != nil {
 		s.logError("Image pull failed", err, nil)
 		return err
 	}
@@ -574,13 +616,6 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		Message:  "Parsing compose file...",
 	})
 
-	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req)
-	if err != nil {
-		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
-	}
-	defer cli.Client().Close()
-	defer tlsFiles.Cleanup(s.log)
-
 	// Compute host-side working directory for bind mount resolution.
 	// Only applies for local Docker engines — for mTLS remote hosts the
 	// engine is on a different machine, so host paths are meaningless.
@@ -609,6 +644,13 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to load compose project: %v", err))
 	}
 
+	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req, project)
+	if err != nil {
+		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
+	}
+	defer cli.Client().Close()
+	defer tlsFiles.Cleanup(s.log)
+
 	// Defensive check: if we attempted a rewrite but a bind source is still
 	// rooted at the container-internal stacks dir, the Docker daemon will
 	// silently mount from the wrong host path (Issue #211). Fail fast with
@@ -635,7 +677,7 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 	})
 
 	if req.PullImages {
-		if err := s.pullProjectImages(ctx, imageNames, req.RegistryCredentials); err != nil {
+		if err := s.pullProjectImages(ctx, imageNames, buildableImages(project), req.RegistryCredentials); err != nil {
 			return s.failResult(req.DeploymentID, fmt.Sprintf("Image pull failed: %v", err))
 		}
 	}
@@ -667,9 +709,14 @@ func (s *Service) runComposeUp(ctx context.Context, req DeployRequest, composeFi
 		Message:  "Building images (if needed)...",
 	})
 
-	if err := composeService.Build(ctx, project, api.BuildOptions{}); err != nil {
-		s.logError("Compose build failed", err, nil)
-		return s.failResult(req.DeploymentID, fmt.Sprintf("Compose build failed: %v", err))
+	// Image-only deploys skip the build so they never wait on another deploy's build.
+	if len(project.ServicesWithBuild()) > 0 {
+		if err := buildWithCLIConfig(cli.ConfigFile(), func() error {
+			return composeService.Build(ctx, project, api.BuildOptions{})
+		}); err != nil {
+			s.logError("Compose build failed", err, nil)
+			return s.failResult(req.DeploymentID, fmt.Sprintf("Compose build failed: %v", err))
+		}
 	}
 
 	s.sendProgress(ProgressEvent{
@@ -751,7 +798,7 @@ func (s *Service) runComposeDown(ctx context.Context, req DeployRequest, compose
 		Message:  fmt.Sprintf("Stopping stack: %s", req.ProjectName),
 	})
 
-	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req)
+	composeService, cli, tlsFiles, err := s.createComposeService(ctx, req, nil)
 	if err != nil {
 		return s.failResult(req.DeploymentID, fmt.Sprintf("Failed to create compose service: %v", err))
 	}
@@ -834,7 +881,7 @@ func getRegistryFromImage(imageName string) string {
 }
 
 // pullImagesWithProgress pulls images using the Docker SDK with progress streaming.
-func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, credentials []RegistryCredential) error {
+func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, buildable map[string]bool, credentials []RegistryCredential) error {
 	authMap := s.buildRegistryAuthMap(credentials)
 
 	for _, imageName := range images {
@@ -842,6 +889,10 @@ func (s *Service) pullImagesWithProgress(ctx context.Context, images []string, c
 			continue
 		}
 		if err := s.pullSingleImage(ctx, imageName, authMap); err != nil {
+			if buildable[imageName] && ctx.Err() == nil {
+				s.logWarn("Image pull failed, it will be built", logrus.Fields{"image": imageName, "error": err.Error()})
+				continue
+			}
 			return err
 		}
 	}
@@ -856,7 +907,7 @@ func (s *Service) pullSingleImage(ctx context.Context, imageName string, authMap
 	})
 
 	registryAuth := authMap[getRegistryFromImage(imageName)]
-	pullOpts := image.PullOptions{RegistryAuth: registryAuth}
+	pullOpts := client.ImagePullOptions{RegistryAuth: registryAuth}
 
 	reader, err := s.dockerClient.ImagePull(ctx, imageName, pullOpts)
 	if err != nil {
@@ -892,7 +943,7 @@ func (s *Service) streamPullProgress(ctx context.Context, reader interface{ Read
 			continue
 		}
 
-		var msg jsonmessage.JSONMessage
+		var msg jsonstream.Message
 		if err := json.Unmarshal(line, &msg); err != nil {
 			continue
 		}
@@ -929,7 +980,7 @@ func shouldBroadcast(isCompletion bool, lastBroadcast *time.Time) bool {
 }
 
 // formatPullProgressMessage formats a pull progress message and indicates if it's a completion event.
-func (s *Service) formatPullProgressMessage(msg jsonmessage.JSONMessage, imageName string) (string, bool) {
+func (s *Service) formatPullProgressMessage(msg jsonstream.Message, imageName string) (string, bool) {
 	if msg.Status == "" {
 		return "", false
 	}
@@ -953,12 +1004,20 @@ func (s *Service) formatPullProgressMessage(msg jsonmessage.JSONMessage, imageNa
 	case strings.HasPrefix(status, "Pulling"):
 		return fmt.Sprintf("%s: %s", imageName, status), false
 	case strings.Contains(status, "Downloading") && msg.ID != "":
-		return fmt.Sprintf("Downloading %s: %s", idPrefix, msg.Progress), false
+		return fmt.Sprintf("Downloading %s: %s", idPrefix, progressText(msg.Progress)), false
 	case strings.Contains(status, "Extracting") && msg.ID != "":
-		return fmt.Sprintf("Extracting %s: %s", idPrefix, msg.Progress), false
+		return fmt.Sprintf("Extracting %s: %s", idPrefix, progressText(msg.Progress)), false
 	default:
 		return "", false
 	}
+}
+
+// progressText renders a layer's progress bar at the width the old SDK assumed without a terminal.
+func progressText(p *jsonstream.Progress) string {
+	if p == nil {
+		return ""
+	}
+	return jsonmessage.RenderTUIProgress(*p, 200)
 }
 
 // truncateID returns a truncated ID for display

@@ -218,7 +218,7 @@ export function BatchJobPanel({ jobId, isVisible, onClose, onJobComplete, bulkAc
 
     liveUpdateCountRef.current++
     if (message.type === 'batch_job_update') {
-      commitJob({ ...prev, ...data } as BatchJobStatus)
+      commitJob({ ...prev, ...data })
       // A job loaded already finished is not finished again.
       if (isInProgress(prev.status) && isFinished(data.status as string)) {
         finishJob(prev.action, prev.items)

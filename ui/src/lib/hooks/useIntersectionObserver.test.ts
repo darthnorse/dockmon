@@ -25,7 +25,7 @@ describe('useIntersectionObserver', () => {
 
     global.IntersectionObserver = vi.fn(() => {
       return mockObserver as unknown as IntersectionObserver
-    }) as unknown as typeof IntersectionObserver
+    })
   })
 
   afterEach(() => {

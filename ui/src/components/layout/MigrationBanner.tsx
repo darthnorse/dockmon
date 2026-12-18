@@ -27,7 +27,7 @@ export function MigrationBanner() {
 
     const cleanup = addMessageHandler((message) => {
       if (message.type === 'host_migrated') {
-        const data = message.data as MigrationData
+        const data = message.data
         setMigrationData(data)
         setIsDismissed(false)
 

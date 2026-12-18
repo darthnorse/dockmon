@@ -196,7 +196,7 @@ describe('AuthContext', () => {
       Object.defineProperty(window, 'location', {
         configurable: true,
         writable: true,
-        value: { href: '' } as Location,
+        value: { href: '' },
       })
     })
 

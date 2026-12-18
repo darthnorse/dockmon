@@ -466,6 +466,8 @@ type ContainerWithDigest struct {
 	// Null when the image could not be inspected; the backend tells that apart from an older agent
 	// that omits the key, and then won't trust the image as coming from a registry.
 	ImagePlatform *ImagePlatform `json:"ImagePlatform"`
+	// Lets the update checker refuse a floating tag that lags behind the running image.
+	ImageCreated string `json:"ImageCreated,omitempty"`
 }
 
 // pullMessage keeps the legacy progress bar text that jsonstream.Message no longer decodes.
@@ -484,6 +486,7 @@ type ImagePlatform struct {
 type imageInfo struct {
 	digests  []string
 	platform *ImagePlatform
+	created  string
 }
 
 // ListContainers lists all containers with RepoDigests and StartedAt.
@@ -512,6 +515,7 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 			if info, err := c.cli.ImageInspect(ctx, imageID); err == nil {
 				result.digests = info.RepoDigests
 				result.platform = &ImagePlatform{Os: info.Os, Architecture: info.Architecture, Variant: info.Variant}
+				result.created = info.Created
 			}
 			imageCacheMu.Lock()
 			imageCache[imageID] = result
@@ -546,6 +550,7 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerWithDigest, err
 					enhanced.RepoDigests = image.digests
 				}
 				enhanced.ImagePlatform = image.platform
+				enhanced.ImageCreated = image.created
 			}
 			// Read both caches up front — we want to skip the inspect call
 			// only when BOTH startedAt and env are already cached.

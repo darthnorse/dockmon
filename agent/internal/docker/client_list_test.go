@@ -168,3 +168,29 @@ func TestListContainersReportsAPodmanImagePlatform(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 }
+
+func TestListContainersReportsTheImageBuildDate(t *testing.T) {
+	const built = "2026-12-17T08:00:00.123456789Z"
+	fake := &fakeDocker{
+		containers: []map[string]any{listedContainer("c1", imageA), listedContainer("c2", imageB)},
+		images: map[string]map[string]any{
+			imageA: {"Id": imageA, "RepoDigests": []string{}, "Os": "linux", "Architecture": "amd64", "Created": built},
+			imageB: {"Id": imageB, "RepoDigests": []string{}, "Os": "linux", "Architecture": "amd64"},
+		},
+	}
+	listed, err := newFakeDockerClient(t, fake).ListContainers(context.Background())
+	if err != nil {
+		t.Fatalf("ListContainers: %v", err)
+	}
+	got := map[string]string{}
+	for _, ctr := range listed {
+		got[ctr.ID] = ctr.ImageCreated
+	}
+	if got["c1"] != built || got["c2"] != "" {
+		t.Fatalf("got %v", got)
+	}
+	sent, _ := json.Marshal(listed[0])
+	if !strings.Contains(string(sent), `"ImageCreated":"`+built+`"`) {
+		t.Fatalf("wire payload lacks ImageCreated: %s", sent)
+	}
+}

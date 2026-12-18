@@ -263,6 +263,7 @@ class Container(BaseModel):
     # Agent hosts only, for the update checker; local hosts inspect the image instead.
     image_id: Optional[str] = Field(default=None, exclude=True)
     image_platform: Optional[str] = Field(default=None, exclude=True)
+    image_created: Optional[str] = Field(default=None, exclude=True)
     # Derived tags (Phase 3d - computed from labels)
     tags: Optional[list[str]] = None
     # Docker network IP addresses (GitHub Issue #37)

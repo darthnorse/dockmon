@@ -13,9 +13,10 @@ from tests.integration.test_discovery_network_mode import add_host, agent_contai
 from updates.update_checker import UpdateChecker
 
 IMAGE_ID = "sha256:" + "b" * 64
+IMAGE_CREATED = "2026-12-17T08:00:00.123456789Z"
 
 
-async def discover_agent(db, image_id, image_platform=...):
+async def discover_agent(db, image_id, image_platform=..., image_created=...):
     host_id = add_host(db, "agent://", with_agent=True)
     host = DockerHost(id=host_id, name="test-host", url="agent://", connection_type="agent", status="online")
     discovery = ContainerDiscovery(db=db, settings=None, hosts={host_id: host}, clients={})
@@ -26,6 +27,8 @@ async def discover_agent(db, image_id, image_platform=...):
         payload["ImageID"] = image_id
     if image_platform is not ...:
         payload["ImagePlatform"] = image_platform
+    if image_created is not ...:
+        payload["ImageCreated"] = image_created
     executor = MagicMock()
     executor.execute_command = AsyncMock(return_value=CommandResult(
         status=CommandStatus.SUCCESS, success=True, response=[payload], error=None,
@@ -81,15 +84,25 @@ async def test_lost_or_unusable_image_drops_the_image_id(db, image_platform):
     assert (containers[0].image_id, containers[0].image_platform) == (None, None)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_created, expected", [
+    (..., None), ("", None), (IMAGE_CREATED, IMAGE_CREATED),
+], ids=["older-agent", "empty", "reported"])
+async def test_agent_discovery_reads_the_image_build_date(db, image_created, expected):
+    containers = await discover_agent(db, IMAGE_ID, image_created=image_created)
+
+    assert containers[0].image_created == expected
+
+
 def make_container():
     return Container(
         id="aaaaaaaaaaaa", short_id="aaaaaaaaaaaa", name="app", state="running", status="running",
         host_id="host", host_name="host", image="app:1", created="2026-11-08T00:00:00Z", image_id=IMAGE_ID,
-        image_platform="linux/arm64",
+        image_platform="linux/arm64", image_created=IMAGE_CREATED,
     )
 
 
-@pytest.mark.parametrize("field", ["image_id", "image_platform"])
+@pytest.mark.parametrize("field", ["image_id", "image_platform", "image_created"])
 def test_checker_fields_stay_out_of_serialized_output(field):
     container = make_container()
 
@@ -107,11 +120,13 @@ def checker_for(container):
 async def test_checker_sweep_sees_the_image_id():
     containers = await checker_for(make_container())._get_all_containers()
 
-    assert (containers[0]["image_id"], containers[0].get("image_platform")) == (IMAGE_ID, "linux/arm64")
+    assert (containers[0]["image_id"], containers[0].get("image_platform"), containers[0].get("image_created")) == (
+        IMAGE_ID, "linux/arm64", IMAGE_CREATED)
 
 
 @pytest.mark.asyncio
 async def test_checker_single_lookup_sees_the_image_id():
     container = await checker_for(make_container())._get_container_async("host", "aaaaaaaaaaaa")
 
-    assert (container["image_id"], container.get("image_platform")) == (IMAGE_ID, "linux/arm64")
+    assert (container["image_id"], container.get("image_platform"), container.get("image_created")) == (
+        IMAGE_ID, "linux/arm64", IMAGE_CREATED)

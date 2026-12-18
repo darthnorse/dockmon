@@ -101,3 +101,14 @@ async def test_broadcast_carries_sanitized_counters_and_rates():
     assert stats["network_rx"] == 0 and stats["network_tx"] == 0
     assert all(math.isfinite(stats[k]) for k in ("net_bytes_per_sec", "net_rx_bytes_per_sec", "net_tx_bytes_per_sec"))
     json.dumps(payload, allow_nan=False)
+
+
+async def test_full_container_id_is_shortened_in_cache_and_broadcast():
+    handler = _handler()
+    full_id = "aaa111111111" + "b" * 52
+    await handler._handle_container_stats({"container_id": full_id, "cpu_percent": 1.0})
+
+    cached = handler.monitor.agent_container_stats_cache[f"{handler.host_id}:aaa111111111"]
+    broadcast = handler.monitor.manager.broadcast.await_args.args[0]
+    assert cached["container_id"] == "aaa111111111"
+    assert broadcast["container_id"] == broadcast["stats"]["container_id"] == "aaa111111111"

@@ -12,7 +12,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Optional, Tuple
+from typing import Any, List, Dict, Optional, Tuple
 
 from docker.errors import NotFound
 from sqlalchemy.exc import IntegrityError
@@ -45,6 +45,38 @@ class RunningImage:
     repo_digests: List[str] = field(default_factory=list)
     labels: Dict[str, str] = field(default_factory=dict)
     platform: Optional[str] = None
+    created: Optional[str] = None
+
+
+# Container fields excluded from the API and live broadcast that the checker still reads.
+CHECKER_ONLY_FIELDS = ("image_id", "image_platform", "image_created")
+
+
+def _build_time(value: Any) -> Optional[datetime]:
+    """An image's build time, or None when missing or a reproducible-build placeholder."""
+    if not isinstance(value, str):
+        return None
+    try:
+        built = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if built.year < 2000:
+        return None
+    return built if built.tzinfo else built.replace(tzinfo=timezone.utc)
+
+
+def _version_parts(ref: Optional[str]) -> Optional[Tuple[int, ...]]:
+    """The version numbers a tag or image reference spells out (one to three), or None."""
+    if not ref:
+        return None
+    if has_tag(ref):
+        ref = ref.rsplit(":", 1)[1]
+    elif "/" in ref:
+        return None
+    match = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", ref)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups() if part is not None)
 
 
 def _read_running_image(client, container_id: str) -> RunningImage:
@@ -62,6 +94,7 @@ def _read_running_image(client, container_id: str) -> RunningImage:
         repo_digests=repo_digests if isinstance(repo_digests, list) else [],
         labels=labels if isinstance(labels, dict) else {},
         platform=image_platform(attrs),
+        created=attrs.get("Created"),
     )
 
 
@@ -487,23 +520,16 @@ class UpdateChecker:
         if current_version or latest_version:
             logger.debug(f"Version info: current={current_version}, latest={latest_version}")
 
-        # Issue #147: Suppress false positive updates (downgrades)
-        # Some registries (e.g., Nextcloud) don't maintain floating tags - their "32.0" tag
-        # is a fixed old release, not "latest 32.0.x". Compare versions to catch this.
         if update_available:
-            # Try OCI labels first, fall back to parsing from tag
-            current_ver = self._parse_version_from_tag(current_version or image)
-            latest_ver = self._parse_version_from_tag(latest_version or floating_tag)
-
-            # Debug logging when version parsing fails (helps diagnose missing downgrade protection)
-            if not current_ver:
-                logger.debug(f"[{container['name']}] Could not parse current version from {current_version or image}")
-            if not latest_ver:
-                logger.debug(f"[{container['name']}] Could not parse latest version from {latest_version or floating_tag}")
-
-            if current_ver and latest_ver and self._is_downgrade(current_ver, latest_ver):
+            reason = self._downgrade_reason(
+                current_version or image,
+                latest_version or floating_tag,
+                running.created if running else container.get("image_created"),
+                (latest_manifest.get("config") or {}).get("created"),
+            )
+            if reason:
                 update_available = False
-                logger.info(f"[{container['name']}] Suppressing update: {floating_tag} version {latest_ver} is not newer than current {current_ver}")
+                logger.info(f"[{container['name']}] Suppressing update: {floating_tag} {reason}")
 
         check_status = None
         if current_digest_from_registry and update_available and not stale:
@@ -655,45 +681,30 @@ class UpdateChecker:
         version_match = re.match(r"v?(\d+(?:\.\d+)+)", tag)
         return version_match.group(1) if version_match else None
 
-    def _parse_version_from_tag(self, tag: str) -> Optional[Tuple[int, int, int]]:
+    def _downgrade_reason(self, current_ref: str, latest_ref: str,
+                          current_created: Any, latest_created: Any) -> Optional[str]:
+        """Why the floating tag's image would be a downgrade, or None.
+
+        A version read from a floating tag only names its series ("32.0" is the newest
+        32.0.x), so two versions are compared only as far as both spell out, and the build
+        dates decide within the series: some registries let a floating tag lag behind the
+        release it names. Without both build dates the full version is compared, the guard
+        that predates them.
         """
-        Parse version tuple from an image tag or full image reference.
-
-        Extracts semantic version components from tags like:
-        - "32.0.3-fpm-alpine" → (32, 0, 3)
-        - "1.25.3" → (1, 25, 3)
-        - "v2.1.0" → (2, 1, 0)
-        - "1.25" → (1, 25, 0)  # Missing patch treated as 0
-        - "nginx:1.25.3-alpine" → (1, 25, 3)  # Full image reference
-
-        Args:
-            tag: Image tag string, may include:
-                - Suffix like -alpine, -fpm (ignored after version)
-                - Full image reference with colon (tag extracted)
-
-        Returns:
-            Tuple of (major, minor, patch) or None if not parseable
-        """
-        if not tag:
-            return None
-
-        # Extract just the tag portion if full image reference
-        if has_tag(tag):
-            tag = tag.rsplit(":", 1)[1]
-        elif "/" in tag:
-            return None
-
-        # Match semver patterns: 1.25.3, v2.1.0, 32.0.3-fpm-alpine, etc.
-        version_match = re.match(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", tag)
-        if not version_match:
-            return None
-
-        major, minor, patch = version_match.groups()
-        return (
-            int(major),
-            int(minor) if minor else 0,
-            int(patch) if patch else 0,
-        )
+        current_built, latest_built = _build_time(current_created), _build_time(latest_created)
+        dates_known = bool(current_built and latest_built)
+        current_parts, latest_parts = _version_parts(current_ref), _version_parts(latest_ref)
+        if current_parts and latest_parts:
+            precision = min(len(current_parts), len(latest_parts)) if dates_known else 3
+            current_ver = (current_parts + (0, 0))[:precision]
+            latest_ver = (latest_parts + (0, 0))[:precision]
+            if current_ver != latest_ver:
+                if self._is_downgrade(current_ver, latest_ver):
+                    return f"version {latest_ver} is older than current {current_ver}"
+                return None
+        if dates_known and latest_built < current_built:
+            return f"was built {latest_created}, before the running image ({current_created})"
+        return None
 
     def _is_downgrade(self, current_ver: Tuple[int, int, int], latest_ver: Tuple[int, int, int]) -> bool:
         """
@@ -821,7 +832,7 @@ class UpdateChecker:
     @staticmethod
     def _checker_dict(container) -> Dict:
         """dict() drops fields excluded from the API, which the checker still needs."""
-        return {**container.dict(), "image_id": container.image_id, "image_platform": container.image_platform}
+        return {**container.dict(), **{name: getattr(container, name) for name in CHECKER_ONLY_FIELDS}}
 
     async def _get_container_async(self, host_id: str, container_id: str) -> Optional[Dict]:
         """

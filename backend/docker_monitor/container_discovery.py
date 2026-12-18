@@ -682,6 +682,7 @@ class ContainerDiscovery:
                             network_mode=host_config.get("NetworkMode"),
                             image_id=image_id,
                             image_platform=platform,
+                            image_created=dc_data.get("ImageCreated") or None,
                         )
 
                         containers.append(container)

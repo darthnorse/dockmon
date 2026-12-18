@@ -12,6 +12,7 @@
       },
       "Id": "338866eb0fbe4f92b9f53cd7dd917c8e1ceec98a50174221c23f07432b57d15a",
       "Image": "alpine:latest",
+      "ImageCreated": "2026-12-04T01:25:37.117036296Z",
       "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
       "ImagePlatform": {
         "Architecture": "amd64",
@@ -59,6 +60,7 @@
       },
       "Id": "921f8fda0e8f6f58eb23ae56936411913c50669a2eb072a6f57b90a9012f371c",
       "Image": "alpine:latest",
+      "ImageCreated": "2026-12-04T01:25:37.117036296Z",
       "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
       "ImagePlatform": {
         "Architecture": "amd64",
@@ -126,6 +128,7 @@
       },
       "Id": "e5eb462c5b75dac8b31cf90e366ba5e274dd0a0ab0667f4aa5be9757b5536598",
       "Image": "alpine:latest",
+      "ImageCreated": "2026-12-04T01:25:37.117036296Z",
       "ImageID": "sha256:444018b91268b305464e953ed17c2a36d0ef10f23f4a621e1f12a922272a73cd",
       "ImagePlatform": {
         "Architecture": "amd64",

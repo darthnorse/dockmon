@@ -10,7 +10,7 @@ from docker.errors import ImageNotFound
 
 from database import Agent, ContainerUpdate
 from updates.registry_adapter import RegistryAdapter
-from updates.update_checker import UpdateChecker
+from updates.update_checker import CHECKER_ONLY_FIELDS, UpdateChecker
 
 HOST_ID = "7be442c9-24bc-4047-b33a-41bbf51ea2f9"
 CONTAINER_ID = "abc123def456"
@@ -46,10 +46,12 @@ def index_manifest(amd64=AMD64_CHILD, arm64=ARM64_CHILD, media_type=DOCKER_LIST)
     return {"schemaVersion": 2, "mediaType": media_type, "manifests": manifests}
 
 
-def registry_result(result_digest, labels=None, manifest=None, config_digest=None, registry="docker.io"):
+def registry_result(result_digest, labels=None, manifest=None, config_digest=None, registry="docker.io", created=None):
     """config_digest is ignored by production today; image-ID comparison will read it."""
     body = dict(manifest or {"schemaVersion": 2, "mediaType": DOCKER_MANIFEST})
     body["config"] = {"config": {"Labels": labels or {}}}
+    if created:
+        body["config"]["created"] = created
     if config_digest:
         body["config_digest"] = config_digest
     return {"digest": result_digest, "manifest": body, "registry": registry}
@@ -129,7 +131,7 @@ def update_record(mode="exact", verified_image=None):
 
 
 class FakeImage:
-    def __init__(self, image_id, repo_digests, labels, image_os, architecture, variant):
+    def __init__(self, image_id, repo_digests, labels, image_os, architecture, variant, created=None):
         self.id = image_id
         self.attrs = {
             "RepoDigests": repo_digests,
@@ -137,6 +139,8 @@ class FakeImage:
             "Os": image_os,
             "Architecture": architecture,
         }
+        if created:
+            self.attrs["Created"] = created
         if variant:
             self.attrs["Variant"] = variant
 
@@ -176,11 +180,11 @@ class _Containers:
 
 class FakeClient:
     def __init__(self, image_id=LOCAL_IMAGE_ID, repo_digests=(), image_labels=None, image_missing=False,
-                 image_os="linux", architecture="amd64", variant=None):
+                 image_os="linux", architecture="amd64", variant=None, created=None):
         images = {}
         if not image_missing:
             images[image_id.split(":")[1]] = FakeImage(
-                image_id, list(repo_digests), image_labels or {}, image_os, architecture, variant
+                image_id, list(repo_digests), image_labels or {}, image_os, architecture, variant, created
             )
         self.images = _Images(images)
         self.containers = _Containers(FakeContainer(self, {"Image": image_id}))
@@ -212,7 +216,6 @@ def monitored_container(container):
         host_id=container["host_id"],
         id=container["id"],
         short_id=container["id"][:12],
-        image_id=container.get("image_id"),
-        image_platform=container.get("image_platform"),
-        dict=lambda: {key: value for key, value in container.items() if key not in ("image_id", "image_platform")},
+        **{name: container.get(name) for name in CHECKER_ONLY_FIELDS},
+        dict=lambda: {key: value for key, value in container.items() if key not in CHECKER_ONLY_FIELDS},
     )

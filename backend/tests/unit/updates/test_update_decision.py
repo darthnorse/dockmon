@@ -20,9 +20,11 @@ from checker_fakes import (
     digest,
     index_manifest,
     make_checker,
+    monitored_container,
     registry_result,
     update_record,
 )
+from updates.update_checker import UpdateChecker
 
 pytestmark = pytest.mark.usefixtures("changelog_stub", "credentials_stub")
 
@@ -71,6 +73,11 @@ async def test_index_and_child_missing_from_repo_digests_means_update():
     result = await run_check(checker, container_dict())
 
     assert_subset(result, update_available=True, current_digest=CURRENT, latest_digest=LATEST)
+
+
+def monitored_dict(container):
+    """The dict the scheduled check builds from a monitored container, excluded fields included."""
+    return UpdateChecker._checker_dict(monitored_container(container))
 
 
 async def test_agent_repo_digests_decide_without_docker():
@@ -179,10 +186,15 @@ async def test_same_label_new_digest_is_still_an_update():
     assert_subset(result, update_available=True)
 
 
-async def test_frozen_floating_tag_suppresses_update():
-    client = FakeClient(repo_digests=repo_digests(CURRENT))
+RUNNING_BUILD = "2026-01-10T08:00:00.123456789Z"
+OLDER_BUILD = "2025-10-13T08:00:00Z"
+NEWER_BUILD = "2026-12-17T08:00:00Z"
+
+
+async def test_frozen_floating_tag_built_before_the_running_image_suppresses_update():
+    client = FakeClient(repo_digests=repo_digests(CURRENT), created=RUNNING_BUILD)
     checker = make_checker(
-        {"nextcloud:32.0-fpm-alpine": registry_result(LATEST)},
+        {"nextcloud:32.0-fpm-alpine": registry_result(LATEST, created=OLDER_BUILD)},
         client=client,
         record=update_record("patch"),
     )
@@ -192,14 +204,41 @@ async def test_frozen_floating_tag_suppresses_update():
     assert_subset(result, update_available=False, latest_image="nextcloud:32.0-fpm-alpine")
 
 
-# Same path as the frozen-tag case: an unlabelled floating tag parses as x.y.0, older than
-# the current x.y.z, so a tag that really moved is suppressed too.
+async def test_frozen_floating_tag_on_an_agent_host_suppresses_update():
+    checker = make_checker(
+        {"nextcloud:32.0-fpm-alpine": registry_result(LATEST, created=OLDER_BUILD)},
+        record=update_record("patch"),
+    )
+    container = container_dict("nextcloud:32.0.3-fpm-alpine", repo_digests=repo_digests(CURRENT),
+                               image_created=RUNNING_BUILD)
+
+    result = await run_check(checker, monitored_dict(container))
+
+    assert_subset(result, update_available=False, current_digest=CURRENT, latest_digest=LATEST)
+
+
+# An unlabelled floating tag only names its series, so a tag that moved within it is an update.
 @pytest.mark.parametrize("mode,floating", [("patch", "nginx:1.25"), ("minor", "nginx:1")])
-async def test_moved_floating_tag_without_labels_is_suppressed_known_gap(mode, floating):
-    client = FakeClient(repo_digests=repo_digests(CURRENT))
-    checker = make_checker({floating: registry_result(LATEST)}, client=client, record=update_record(mode))
+async def test_moved_floating_tag_without_labels_is_an_update(mode, floating):
+    client = FakeClient(repo_digests=repo_digests(CURRENT), created=RUNNING_BUILD)
+    checker = make_checker({floating: registry_result(LATEST, created=NEWER_BUILD)}, client=client,
+                           record=update_record(mode))
 
     result = await run_check(checker, container_dict("nginx:1.25.3"))
+
+    assert_subset(result, update_available=True, current_digest=CURRENT, latest_digest=LATEST)
+
+
+# An agent that predates ImageCreated gives no running build date, so a lagging tag cannot be
+# told from a moved one: the full-version guard stays.
+async def test_unlabelled_floating_tag_without_the_running_build_date_keeps_the_version_guard():
+    checker = make_checker(
+        {"nextcloud:32.0-fpm-alpine": registry_result(LATEST, created=NEWER_BUILD)},
+        record=update_record("patch"),
+    )
+    container = container_dict("nextcloud:32.0.3-fpm-alpine", repo_digests=repo_digests(CURRENT))
+
+    result = await run_check(checker, monitored_dict(container))
 
     assert_subset(result, update_available=False, current_digest=CURRENT, latest_digest=LATEST)
 

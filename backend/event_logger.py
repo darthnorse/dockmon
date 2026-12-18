@@ -13,8 +13,14 @@ from typing import Dict, List, Optional, Any, Union
 from enum import Enum
 from dataclasses import dataclass
 from database import DatabaseManager, EventLog
+from utils.container_id import normalize_container_id
 
 logger = logging.getLogger(__name__)
+
+def _container_key(host_id: str, container_id: str) -> str:
+    """Composite key without make_composite_key's 12-char check: logging must not fail an action that ran."""
+    return f"{host_id}:{normalize_container_id(container_id)}" if host_id and container_id else container_id
+
 
 class EventCategory(str, Enum):
     """Event categories"""
@@ -552,7 +558,7 @@ class EventLogger:
             correlation_id=correlation_id,
             host_id=host_id,
             host_name=host_name,
-            container_id=container_id,
+            container_id=_container_key(host_id, container_id),
             container_name=container_name
         )
 
@@ -578,7 +584,6 @@ class EventLogger:
                                 success: bool,
                                 error_message: Optional[str] = None,
                                 correlation_id: Optional[str] = None):
-        """Log auto-restart attempt"""
         severity = EventSeverity.ERROR if not success else EventSeverity.INFO
         title = f"Auto-restart attempt {attempt}/{max_attempts}"
         message = f"Auto-restart attempt {attempt} of {max_attempts} for container '{container_name}' on host '{host_name}' {'succeeded' if success else 'failed'}"
@@ -590,7 +595,7 @@ class EventLogger:
             correlation_id=correlation_id,
             host_id=host_id,
             host_name=host_name,
-            container_id=container_id,
+            container_id=_container_key(host_id, container_id),
             container_name=container_name
         )
 

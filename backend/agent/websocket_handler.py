@@ -766,6 +766,7 @@ class AgentWebSocketHandler:
             # Full stats cached per container so populate_container_stats() can serve REST without another round trip
             stats_with_rate = {
                 **stats,
+                'container_id': container_id,
                 'network_rx': net_rx,
                 'network_tx': net_tx,
                 'net_bytes_per_sec': net_bytes_per_sec,

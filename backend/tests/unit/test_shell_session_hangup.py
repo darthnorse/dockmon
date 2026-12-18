@@ -80,6 +80,23 @@ async def test_direct_session_hangs_up_its_shell_on_close(monkeypatch, attach_fa
     client.api.exec_start.assert_called_with("exec-2", detach=True)
 
 
+@pytest.mark.asyncio
+async def test_direct_session_closes_the_attach_response_before_its_socket(monkeypatch):
+    client = MagicMock(api=_api())
+    client.containers.get.return_value = MagicMock(status="running", short_id="abc123abc123")
+    order = []
+    attach = MagicMock()
+    attach._sock.recv.return_value = b""
+    attach._response.close.side_effect = lambda: order.append("response")
+    attach.close.side_effect = lambda: order.append("socket")
+    client.api.exec_start.side_effect = lambda exec_id, **kw: None if kw.get("detach") else attach
+    monkeypatch.setitem(main_module.monitor.clients, "h-direct", client)
+
+    await main_module._handle_direct_shell_session(_ClosingWebSocket(), "h-direct", "abc123abc123", {"username": "u"})
+
+    assert order == ["response", "socket"]
+
+
 AGENT_SHELL_GO = Path(__file__).resolve().parents[3] / "agent" / "internal" / "handlers" / "shell.go"
 
 

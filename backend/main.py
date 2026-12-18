@@ -6805,10 +6805,13 @@ async def _handle_direct_shell_session(
             pass
     finally:
         if docker_socket:
-            try:
-                docker_socket.close()
-            except Exception:
-                pass
+            # docker-py pins the HTTP response to the socket; closing the socket first makes its later GC log a ValueError
+            for closable in (getattr(docker_socket, '_response', None), docker_socket):
+                try:
+                    if closable is not None:
+                        closable.close()
+                except Exception:
+                    pass
         if exec_id:
             await hang_up_shell(client, container.short_id, shell_session_id)
         logger.info(f"Shell session ended for container {container_id[:12]}")

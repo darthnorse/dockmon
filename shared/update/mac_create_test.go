@@ -89,7 +89,7 @@ func TestCreateNetworkingConfig_PrimaryConnectedAfterCreateIsNotSent(t *testing.
 		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 
-	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachAfterCreate), false, "1.51")
+	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachByAPI), false, "1.51")
 
 	if _, ok := endpointMAC(got, "lan"); ok {
 		t.Error("lan is connected after create and must not be sent at create")

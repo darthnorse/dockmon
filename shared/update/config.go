@@ -82,7 +82,7 @@ func ExtractConfig(
 	// overrides that shadow the new image's ENV directives.
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
-	primaryNetConfig, additionalNetworks, primaryAttach, modeNetwork := extractNetworkConfig(log, inspect, isPodman)
+	primaryNetConfig, additionalNetworks, primaryAttach, modeNetwork := extractNetworkConfig(log, inspect)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
@@ -229,7 +229,6 @@ func ExtractUserEnv(
 func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *container.InspectResponse,
-	isPodman bool,
 ) (*network.NetworkingConfig, map[string]*network.EndpointSettings, PrimaryAttach, string) {
 
 	if inspect.NetworkSettings == nil || inspect.NetworkSettings.Networks == nil {
@@ -270,19 +269,15 @@ func extractNetworkConfig(
 
 	attach := PrimaryAttachByAPI
 	primaryNetwork := modeNetwork
-	if primaryNetwork != "" {
+	if modeNetwork != "" {
 		attach = PrimaryAttachAtCreate
 	} else {
-		onBridge := onDefaultBridge(networkMode, networks["bridge"])
-		if onBridge {
+		if onDefaultBridge(networkMode, networks["bridge"]) {
 			modeNetwork = "bridge"
 		}
-		// A plain fallback is never sent at create: on undetected Podman it could replace the
-		// default network, and a mismatched endpoint can fail create for a container with a MAC.
+		// Only a configured network is a fallback primary: a plain one sent at create could replace
+		// Podman's default network or fail create for a container with a MAC.
 		primaryNetwork = firstWithStaticConfig(endpoints)
-		if !isPodman && onBridge {
-			attach = PrimaryAttachAfterCreate
-		}
 	}
 
 	var primaryNetConfig *network.NetworkingConfig
@@ -306,7 +301,7 @@ func extractNetworkConfig(
 	if len(additionalNetworks) == 0 {
 		additionalNetworks = nil
 	} else {
-		log.Debugf("Extracted %d additional networks for post-creation connection", len(additionalNetworks))
+		log.Debugf("Extracted %d additional networks", len(additionalNetworks))
 	}
 
 	if primaryNetConfig == nil {
@@ -349,12 +344,14 @@ func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPI
 
 // keptEndpointMAC returns the MAC to keep on an endpoint other than NetworkMode's. Inspect does not
 // say whether such a MAC was configured, so a daemon-assigned one is kept too, except the one
-// Docker 25 and older derive from the IPv4 address: pinned, it would clash with the next holder of that IP.
+// Docker 25 and older derive from a dynamic IPv4 address: pinned, it would clash with the next
+// holder of that IP.
 func keptEndpointMAC(data *network.EndpointSettings) network.HardwareAddr {
 	if len(data.MacAddress) == 0 {
 		return nil
 	}
-	if data.IPAddress.Is4() {
+	staticIP := data.IPAMConfig != nil && data.IPAMConfig.IPv4Address == data.IPAddress
+	if data.IPAddress.Is4() && !staticIP {
 		ip := data.IPAddress.As4()
 		if bytes.Equal(data.MacAddress, []byte{0x02, 0x42, ip[0], ip[1], ip[2], ip[3]}) {
 			return nil

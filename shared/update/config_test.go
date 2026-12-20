@@ -535,7 +535,7 @@ func TestExtractNetworkConfig_BridgeMode(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	if primaryNet != nil {
 		t.Error("Expected nil primary network config for bridge mode")
@@ -559,7 +559,7 @@ func TestExtractNetworkConfig_HostMode(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	if primaryNet != nil {
 		t.Error("Expected nil primary network config for host mode")
@@ -583,7 +583,7 @@ func TestExtractNetworkConfig_ContainerMode(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	if primaryNet != nil {
 		t.Error("Expected nil primary network config for container mode")
@@ -614,7 +614,7 @@ func TestExtractNetworkConfig_SingleCustomNetworkNoConfig(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	// Simple network connection - no manual config needed (no static IP or aliases)
 	if primaryNet != nil {
@@ -649,7 +649,7 @@ func TestExtractNetworkConfig_SingleCustomNetworkWithStaticIP(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	// Manual connection required for static IP
 	if primaryNet == nil {
@@ -691,7 +691,7 @@ func TestExtractNetworkConfig_SingleCustomNetworkWithAliases(t *testing.T) {
 		},
 	}
 
-	primaryNet, _, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, _, _, _ := extractNetworkConfig(log, inspect)
 
 	// Manual connection required for aliases
 	if primaryNet == nil {
@@ -738,7 +738,7 @@ func TestExtractNetworkConfig_MultipleNetworks(t *testing.T) {
 		},
 	}
 
-	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, additionalNets, _, _ := extractNetworkConfig(log, inspect)
 
 	// Primary network should have config
 	if primaryNet == nil {
@@ -769,7 +769,7 @@ func TestExtractNetworkConfig_EmptyNetworkSettings(t *testing.T) {
 		NetworkSettings: nil,
 	}
 
-	primaryNet, _, _, _ := extractNetworkConfig(log, inspect, false)
+	primaryNet, _, _, _ := extractNetworkConfig(log, inspect)
 
 	if primaryNet != nil {
 		t.Error("Expected nil primary network config for nil NetworkSettings")

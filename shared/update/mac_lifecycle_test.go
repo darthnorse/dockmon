@@ -19,15 +19,7 @@ import (
 // Below API 1.44 the create transport moves the endpoint MAC to the top-level field.
 func (e *lifecycleEnv) createWithMAC(suffix, netName, mac string, unhealthy bool) string {
 	e.t.Helper()
-	cfg := &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}}
-	if unhealthy {
-		cfg.Healthcheck = &container.HealthConfig{
-			Test:     []string{"CMD-SHELL", "exit 1"},
-			Interval: time.Second,
-			Timeout:  time.Second,
-			Retries:  1,
-		}
-	}
+	cfg := lifecycleConfig(unhealthy)
 	endpoint := &network.EndpointSettings{}
 	endpoint.MacAddress = mustMAC(mac)
 	creator := e.cli
@@ -153,20 +145,12 @@ func ipDerivedMAC(t *testing.T, ip string) string {
 	return net.HardwareAddr{0x02, 0x42, v4[0], v4[1], v4[2], v4[3]}.String()
 }
 
-// createWithSecondaryMAC creates the #266 shape the way compose does: NetworkMode names a plain
+// createWithSecondaryMAC creates, the way compose does, a container whose NetworkMode names a plain
 // network and the static IP and MAC sit on a second one, sent at create. Below API 1.44 the second
 // network is connected after create and carries no MAC, which that API cannot set.
 func (e *lifecycleEnv) createWithSecondaryMAC(suffix, primary, secondary, ip, mac string, unhealthy bool) string {
 	e.t.Helper()
-	cfg := &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}}
-	if unhealthy {
-		cfg.Healthcheck = &container.HealthConfig{
-			Test:     []string{"CMD-SHELL", "exit 1"},
-			Interval: time.Second,
-			Timeout:  time.Second,
-			Retries:  1,
-		}
-	}
+	cfg := lifecycleConfig(unhealthy)
 	endpoint := &network.EndpointSettings{IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr(ip)}}
 	endpoints := map[string]*network.EndpointSettings{primary: {}}
 	if !e.legacyAPI() {
@@ -201,7 +185,8 @@ func TestLifecycle_SecondaryNetworkMACOnUpdate(t *testing.T) {
 	ip := fmt.Sprintf("172.30.%d.10", octet)
 	mac := testMAC(octet)
 	env.createWithSecondaryMAC("mac", backend, lan, ip, mac, false)
-	before, _ := env.endpointMAC("mac", lan)
+	before, beforeIP := env.endpointMAC("mac", lan)
+	ipDerived := before == ipDerivedMAC(t, beforeIP)
 	if !env.legacyAPI() && before != mac {
 		t.Fatalf("precondition: connected with MAC %s, inspect shows %s", mac, before)
 	}
@@ -216,7 +201,8 @@ func TestLifecycle_SecondaryNetworkMACOnUpdate(t *testing.T) {
 		t.Errorf("static IP on %s: want %s, got %s", lan, ip, gotIP)
 	}
 	if env.legacyAPI() {
-		if want := ipDerivedMAC(t, gotIP); got != want {
+		// Below API 1.44 nothing pins the MAC; Docker 25 and older derive it again from the IP.
+		if want := ipDerivedMAC(t, gotIP); ipDerived && got != want {
 			t.Errorf("API %s: want the IP-derived MAC %s, got %s", env.cli.ClientVersion(), want, got)
 		}
 	} else if got != mac {

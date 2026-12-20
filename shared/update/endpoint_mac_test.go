@@ -10,8 +10,8 @@ import (
 
 const secondaryMAC = "02:42:dc:66:00:5a"
 
-// macvlanSecondaryInspect is the shape reported in #266: NetworkMode names a plain network and
-// the static IP and MAC live on a second network.
+// macvlanSecondaryInspect: NetworkMode names a plain network and the static IP and MAC live on a
+// second network.
 func macvlanSecondaryInspect(networkMode string) *container.InspectResponse {
 	return &container.InspectResponse{
 		Name:       "/pihole",
@@ -36,7 +36,7 @@ func macvlanSecondaryInspect(networkMode string) *container.InspectResponse {
 }
 
 func TestExtractNetworkConfig_SecondaryEndpointKeepsMAC(t *testing.T) {
-	_, additional, _, _ := extractNetworkConfig(quietLogger(), macvlanSecondaryInspect("backend"), false)
+	_, additional, _, _ := extractNetworkConfig(quietLogger(), macvlanSecondaryInspect("backend"))
 
 	endpoint := additional["macvlan"]
 	if endpoint == nil {
@@ -54,7 +54,7 @@ func TestExtractNetworkConfig_PlainSecondaryKeepsMAC(t *testing.T) {
 	inspect := macvlanSecondaryInspect("backend")
 	inspect.NetworkSettings.Networks["macvlan"].IPAMConfig = nil
 
-	_, additional, _, _ := extractNetworkConfig(quietLogger(), inspect, false)
+	_, additional, _, _ := extractNetworkConfig(quietLogger(), inspect)
 
 	if got := additional["macvlan"].MacAddress.String(); got != secondaryMAC {
 		t.Errorf("macvlan MAC = %q, want %q", got, secondaryMAC)
@@ -66,7 +66,7 @@ func TestExtractNetworkConfig_PlainSecondaryKeepsMAC(t *testing.T) {
 func TestExtractNetworkConfig_ModeNetworkRuntimeMACNotCopied(t *testing.T) {
 	for _, mode := range []string{"macvlan", lanNetworkID} {
 		t.Run(mode, func(t *testing.T) {
-			primary, additional, _, _ := extractNetworkConfig(quietLogger(), macvlanSecondaryInspect(mode), false)
+			primary, additional, _, _ := extractNetworkConfig(quietLogger(), macvlanSecondaryInspect(mode))
 
 			if primary == nil || primary.EndpointsConfig["macvlan"] == nil {
 				t.Fatalf("macvlan not sent at create: %+v", primary)
@@ -81,14 +81,27 @@ func TestExtractNetworkConfig_ModeNetworkRuntimeMACNotCopied(t *testing.T) {
 	}
 }
 
-func TestExtractNetworkConfig_IPDerivedMACNotKept(t *testing.T) {
+func TestExtractNetworkConfig_IPDerivedMACNotKeptForDynamicIP(t *testing.T) {
 	inspect := macvlanSecondaryInspect("backend")
+	inspect.NetworkSettings.Networks["macvlan"].IPAMConfig = nil
 	inspect.NetworkSettings.Networks["macvlan"].MacAddress = mustMAC("02:42:c0:a8:01:63")
 
-	_, additional, _, _ := extractNetworkConfig(quietLogger(), inspect, false)
+	_, additional, _, _ := extractNetworkConfig(quietLogger(), inspect)
 
 	if mac := additional["macvlan"].MacAddress; len(mac) != 0 {
 		t.Errorf("IP-derived MAC %s was kept", mac)
+	}
+}
+
+// The static IP comes back with the replacement, so its derived MAC cannot clash with anyone.
+func TestExtractNetworkConfig_IPDerivedMACKeptForStaticIP(t *testing.T) {
+	inspect := macvlanSecondaryInspect("backend")
+	inspect.NetworkSettings.Networks["macvlan"].MacAddress = mustMAC("02:42:c0:a8:01:63")
+
+	_, additional, _, _ := extractNetworkConfig(quietLogger(), inspect)
+
+	if got := additional["macvlan"].MacAddress.String(); got != "02:42:c0:a8:01:63" {
+		t.Errorf("macvlan MAC = %q, want the MAC of the static IP kept", got)
 	}
 }
 
@@ -96,10 +109,10 @@ func TestExtractNetworkConfig_FallbackPrimaryKeepsMAC(t *testing.T) {
 	inspect := macvlanSecondaryInspect("bridge")
 	inspect.NetworkSettings.Networks["bridge"] = &network.EndpointSettings{NetworkID: bridgeNetworkID}
 
-	primary, _, attach, _ := extractNetworkConfig(quietLogger(), inspect, false)
+	primary, _, attach, _ := extractNetworkConfig(quietLogger(), inspect)
 
-	if attach != PrimaryAttachAfterCreate || primary == nil || primary.EndpointsConfig["macvlan"] == nil {
-		t.Fatalf("want macvlan as the fallback primary attached after create, got %+v (attach %v)", primary, attach)
+	if attach != PrimaryAttachByAPI || primary == nil || primary.EndpointsConfig["macvlan"] == nil {
+		t.Fatalf("want macvlan as the fallback primary, got %+v (attach %v)", primary, attach)
 	}
 	if got := primary.EndpointsConfig["macvlan"].MacAddress.String(); got != secondaryMAC {
 		t.Errorf("fallback MAC = %q, want %q", got, secondaryMAC)

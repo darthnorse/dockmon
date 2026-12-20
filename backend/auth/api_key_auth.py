@@ -142,9 +142,7 @@ def validate_api_key(
 
         # Check if expired
         if api_key_record.expires_at is not None:
-            # SQLite stores naive datetimes - make it timezone-aware for comparison
-            expires_at_aware = api_key_record.expires_at.replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc) > expires_at_aware:
+            if datetime.now(timezone.utc) > _as_utc(api_key_record.expires_at):
                 logger.warning(f"Expired API key used: {api_key_record.name} from {client_ip}")
                 security_audit.log_event(
                     event_type="api_key_expired_used",
@@ -205,8 +203,16 @@ def validate_api_key(
             "group_name": group.name,
             "created_by_user_id": api_key_record.created_by_user_id,
             "created_by_username": created_by_username,
+            "expires_at": _as_utc(api_key_record.expires_at),
             "auth_type": "api_key",
         }
+
+
+def _as_utc(stored: Optional[datetime]) -> Optional[datetime]:
+    """SQLite returns naive datetimes; they are stored in UTC."""
+    if stored is None:
+        return None
+    return stored.replace(tzinfo=timezone.utc)
 
 
 def _check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:

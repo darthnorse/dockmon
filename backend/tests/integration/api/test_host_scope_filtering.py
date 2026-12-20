@@ -957,6 +957,254 @@ class TestWebSocketVisibility:
             assert "h1:aaa111111111" not in realtime.stats_subscribers
 
 
+# ---------------------------------------------------------------------------
+# WebSocket /ws: API-key auth
+# ---------------------------------------------------------------------------
+
+def _ws_api_key(session, name: str, group: CustomGroup, **fields) -> tuple[str, ApiKey]:
+    raw_key = f"dockmon_{secrets.token_hex(16)}"
+    api_key = ApiKey(
+        group_id=group.id, name=name,
+        key_hash=hashlib.sha256(raw_key.encode()).hexdigest(), key_prefix=raw_key[:12],
+        created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc), **fields,
+    )
+    session.add(api_key)
+    session.commit()
+    return raw_key, api_key
+
+
+@pytest.fixture
+def ws_keys(db_session, ws_sessions, seeded_hosts):
+    """API keys for the WS tests: dev-scoped, unrestricted, and a dev key limited to 10.0.0.0/24."""
+    dev_group = _group_with_all_caps(db_session, "WS Key Dev", seeded_hosts["dev"])
+    admin_group = _group_with_all_caps(db_session, "WS Key Admin")
+    dev_raw, dev = _ws_api_key(db_session, "ws-dev-key", dev_group, created_by_user_id=ws_sessions["admin"].id)
+    admin_raw, admin = _ws_api_key(db_session, "ws-admin-key", admin_group)
+    lan_raw, lan = _ws_api_key(db_session, "ws-lan-key", dev_group, allowed_ips="10.0.0.0/24")
+    return SimpleNamespace(
+        dev=dev, dev_raw=dev_raw, admin=admin, admin_raw=admin_raw, lan=lan, lan_raw=lan_raw,
+        dev_group=dev_group, session=db_session,
+    )
+
+
+def _connect_key(client: TestClient, raw_key: str, client_ip: str = "10.0.0.5", **kwargs):
+    headers = {"Authorization": f"Bearer {raw_key}", "X-Real-IP": client_ip}
+    return client.websocket_connect("/ws", headers=headers, **kwargs)
+
+
+def _assert_refused(client: TestClient, raw_key: str, client_ip: str = "10.0.0.5"):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with _connect_key(client, raw_key, client_ip):
+            pass
+    assert exc.value.code == 1008
+
+
+def _ping(ws):
+    ws.send_json({"type": "ping"})
+    assert ws.receive_json() == {"type": "pong"}
+
+
+HOST_H1_OFFLINE = {"type": "host_status_changed", "data": {"host_id": "h1", "status": "offline"}}
+CONTAINERS_UPDATE_H1 = {"type": "containers_update", "data": {"containers": [CONTAINERS[0].dict()]}}
+
+
+@pytest.mark.integration
+class TestWebSocketApiKeyAuth:
+    def test_key_sees_only_its_groups_hosts_and_no_containers_update(self, client, ws_keys):
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "initial_state"
+            assert [h["id"] for h in initial["data"]["hosts"]] == ["h1"]
+            assert {c["host_id"] for c in initial["data"]["containers"]} == {"h1"}
+            # No immediate containers_update follows: the next message is the broadcast below
+            ws.portal.call(main_module.monitor.manager.broadcast,
+                           {"type": "host_status_changed", "data": {"host_id": "h2", "status": "offline"}})
+            ws.portal.call(main_module.monitor.manager.broadcast, HOST_H1_OFFLINE)
+            assert ws.receive_json() == HOST_H1_OFFLINE
+
+    def test_unknown_revoked_expired_and_wrong_ip_keys_are_refused(self, client, ws_keys):
+        ws_keys.admin.revoked_at = datetime.now(timezone.utc)
+        ws_keys.dev.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        ws_keys.session.commit()
+        _assert_refused(client, f"dockmon_{secrets.token_hex(16)}")
+        _assert_refused(client, ws_keys.admin_raw)
+        _assert_refused(client, ws_keys.dev_raw)
+        _assert_refused(client, ws_keys.lan_raw, client_ip="192.168.1.5")
+
+    @pytest.mark.parametrize("authorization", ["Basic dXNlcjpwYXNz", "Bearer eyJhbGciOiJSUzI1NiJ9.proxy.token"])
+    def test_other_authorization_headers_fall_back_to_the_cookie(self, client, ws_keys, authorization):
+        """Reverse proxies with basic auth or their own tokens forward these headers."""
+        with client.websocket_connect("/ws", headers={"Authorization": authorization},
+                                      cookies={"session_id": "admin-cookie"}) as ws:
+            initial = _drain_until(ws, "initial_state")
+            assert {h["id"] for h in initial["data"]["hosts"]} == {"h1", "h2", "h3"}
+
+    def test_invalid_dockmon_key_is_refused_even_with_a_valid_cookie(self, client, ws_keys):
+        from starlette.websockets import WebSocketDisconnect
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/ws", headers={"Authorization": f"Bearer dockmon_{secrets.token_hex(16)}"},
+                                          cookies={"session_id": "admin-cookie"}):
+                pass
+        assert exc.value.code == 1008
+
+    def test_header_wins_over_cookie(self, client, ws_keys):
+        with _connect_key(client, ws_keys.dev_raw, cookies={"session_id": "admin-cookie"}) as ws:
+            initial = ws.receive_json()
+            assert [h["id"] for h in initial["data"]["hosts"]] == ["h1"]
+            principal = main_module.monitor.manager.get_principal(next(iter(main_module.monitor.manager._connection_principals)))
+            assert principal.api_key_id == ws_keys.dev.id
+
+    def test_key_expiring_while_connected_is_closed(self, client, ws_keys):
+        from starlette.websockets import WebSocketDisconnect
+        ws_keys.dev.expires_at = datetime.now(timezone.utc) + timedelta(seconds=1)
+        ws_keys.session.commit()
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            assert ws.receive_json()["type"] == "initial_state"
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+
+    def test_revoking_the_key_closes_its_socket(self, client, ws_keys):
+        from starlette.websockets import WebSocketDisconnect
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws, _connect_key(client, ws_keys.admin_raw) as other:
+            ws.receive_json()
+            other.receive_json()
+            ws.portal.call(manager.disconnect_api_key, ws_keys.dev.id)
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+            _ping(other)
+
+    def test_allowed_ips_change_closes_only_sockets_outside_it(self, client, ws_keys):
+        from starlette.websockets import WebSocketDisconnect
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.lan_raw, client_ip="10.0.0.5") as ws:
+            ws.receive_json()
+            ws.portal.call(manager.recheck_api_key_ips, ws_keys.lan.id, "10.0.0.0/8")
+            _ping(ws)
+            ws.portal.call(manager.recheck_api_key_ips, ws_keys.lan.id, "192.168.1.0/24")
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4403
+
+    def test_deleting_the_creating_user_closes_the_keys_sockets(self, client, ws_keys, ws_sessions):
+        from starlette.websockets import WebSocketDisconnect
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.portal.call(manager.disconnect_user, ws_sessions["admin"].id)
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+
+    def test_group_permission_change_applies_to_an_open_socket(self, client, ws_keys):
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws_keys.session.query(GroupPermission).filter_by(group_id=ws_keys.dev_group.id, capability="hosts.view").delete()
+            ws_keys.session.commit()
+            invalidate_group_permissions_cache()
+            ws.portal.call(manager.refresh_all_capabilities)
+            ws.portal.call(manager.broadcast, HOST_H1_OFFLINE)
+            _ping(ws)
+
+    def test_group_scope_change_applies_to_an_open_socket(self, client, ws_keys):
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws_keys.session.query(TagAssignment).filter_by(subject_id="h1").delete()
+            ws_keys.session.commit()
+            ws.portal.call(manager.refresh_all_visible_hosts)
+            ws.portal.call(manager.broadcast, HOST_H1_OFFLINE)
+            _ping(ws)
+
+    def test_key_socket_does_not_start_or_stop_the_stats_streams(self, client, ws_keys):
+        stats_manager = main_module.monitor.stats_manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+        stats_manager.sync_container_streams.assert_not_awaited()
+        stats_manager.stop_all_streams.assert_not_awaited()
+
+    def test_session_viewer_still_starts_the_streams_while_a_key_is_connected(self, client, ws_keys):
+        stats_manager = main_module.monitor.stats_manager
+        with _connect_key(client, ws_keys.dev_raw) as key_ws:
+            key_ws.receive_json()
+            with _connect(client, "admin-cookie") as ws:
+                _drain_until(ws, "containers_update")
+                stats_manager.sync_container_streams.assert_awaited_once()
+            stats_manager.stop_all_streams.assert_awaited_once()
+
+    def test_key_can_still_subscribe_to_stats(self, client, ws_keys):
+        realtime = main_module.monitor.realtime
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
+            _ping(ws)
+            assert set(realtime.stats_subscribers) == {"h1:aaa111111111"}
+
+
+@pytest.mark.integration
+class TestWebSocketApiKeyTopics:
+    def test_only_the_default_types_reach_a_key_socket(self, client, ws_keys):
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.portal.call(manager.broadcast, {"type": "blackout_status_changed", "data": {"is_active": True}})
+            ws.portal.call(manager.broadcast, CONTAINERS_UPDATE_H1)
+            ws.portal.call(manager.broadcast, HOST_H1_OFFLINE)
+            assert ws.receive_json() == HOST_H1_OFFLINE
+
+    def test_containers_update_after_subscribe_and_not_after_unsubscribe(self, client, ws_keys):
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "subscribe", "topics": ["containers"]})
+            _ping(ws)
+            ws.portal.call(manager.broadcast, CONTAINERS_UPDATE_H1, True)
+            assert ws.receive_json()["type"] == "containers_update"
+            ws.send_json({"type": "unsubscribe", "topics": ["containers"]})
+            _ping(ws)
+            ws.portal.call(manager.broadcast, CONTAINERS_UPDATE_H1, True)
+            _ping(ws)
+
+    def test_unknown_topic_is_an_error_and_changes_nothing(self, client, ws_keys):
+        manager = main_module.monitor.manager
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.send_json({"type": "subscribe", "topics": ["containers", "everything"]})
+            error = ws.receive_json()
+            assert (error["type"], error["error"]) == ("error", "invalid_topics")
+            ws.send_json({"type": "subscribe", "topics": "containers"})
+            assert ws.receive_json()["error"] == "invalid_topics"
+            ws.portal.call(manager.broadcast, CONTAINERS_UPDATE_H1, True)
+            _ping(ws)
+
+
+@pytest.fixture
+def key_ws_spy(monkeypatch):
+    spy = SimpleNamespace(disconnect_api_key=AsyncMock(), recheck_api_key_ips=AsyncMock())
+    monkeypatch.setattr(main_module.monitor, "manager", spy)
+    return spy
+
+
+@pytest.mark.integration
+class TestApiKeyRoutesNotifyWebSockets:
+    def test_revoke_closes_the_keys_sockets(self, unrestricted_client, ws_keys, key_ws_spy):
+        assert unrestricted_client.delete(f"/api/v2/api-keys/{ws_keys.dev.id}").status_code == 200
+        key_ws_spy.disconnect_api_key.assert_awaited_once_with(ws_keys.dev.id)
+
+    def test_allowed_ips_change_rechecks_the_keys_sockets(self, unrestricted_client, ws_keys, key_ws_spy):
+        url = f"/api/v2/api-keys/{ws_keys.lan.id}"
+        assert unrestricted_client.patch(url, json={"name": "renamed"}).status_code == 200
+        key_ws_spy.recheck_api_key_ips.assert_not_awaited()
+        assert unrestricted_client.patch(url, json={"allowed_ips": "192.168.1.0/24"}).status_code == 200
+        key_ws_spy.recheck_api_key_ips.assert_awaited_once_with(ws_keys.lan.id, "192.168.1.0/24")
+        assert unrestricted_client.patch(url, json={"allowed_ips": None}).status_code == 200
+        key_ws_spy.recheck_api_key_ips.assert_awaited_with(ws_keys.lan.id, None)
+
+
 @pytest.mark.integration
 class TestMigrationVisibility:
     def test_scoped_user_keeps_seeing_a_migrated_host_and_gets_host_migrated(

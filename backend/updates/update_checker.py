@@ -25,6 +25,8 @@ CACHE_TTL_PINNED = int(os.getenv('DOCKMON_CACHE_TTL_PINNED', 24 * 3600))  # 24 h
 CACHE_TTL_FLOATING = int(os.getenv('DOCKMON_CACHE_TTL_FLOATING', 6 * 3600))  # 6 hours
 CACHE_TTL_DEFAULT = int(os.getenv('DOCKMON_CACHE_TTL_DEFAULT', 6 * 3600))  # 6 hours
 CACHE_TTL_DIGEST = int(os.getenv('DOCKMON_CACHE_TTL_DIGEST', 30 * 24 * 3600))  # 30 days: a digest never changes
+# A deleted digest stays deleted, but manifest GETs count against Docker Hub's pull limit
+CACHE_TTL_MISSING_DIGEST = 6 * 3600
 from updates.registry_adapter import get_registry_adapter, TransientRegistryError
 from updates.changelog_resolver import resolve_changelog_url
 from alerts.engine import resolve_update_available_alerts
@@ -361,7 +363,9 @@ class UpdateChecker:
         elif running is None:
             platform = container.get("image_platform") or self._agent_platform(container.get("host_id"))
         else:
-            platform = DEFAULT_PLATFORM
+            platform = None
+        platform_known = platform is not None
+        platform = platform or DEFAULT_PLATFORM
 
         # Get current digest from Docker API (the actual digest the container is running)
         current_digest = await self._get_container_image_digest(container, running)
@@ -484,7 +488,7 @@ class UpdateChecker:
         # A new index can differ only for other platforms (e.g. a late riscv64 build): then this
         # host's image is the same. The image store keeps only the index digest, so ask the registry.
         running_manifest = None
-        if update_available and platform_digest:
+        if update_available and platform_digest and platform_known:
             running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
             if running_manifest and self._extract_platform_digest(running_manifest, platform) == platform_digest:
                 update_available = False
@@ -687,7 +691,11 @@ class UpdateChecker:
     async def _running_image_manifest(self, image: str, image_digest: str, platform: str, auth) -> Optional[Dict]:
         """The running image's digest resolved in the registry; cached for long, as a digest never changes."""
         cache_key = f"{image_digest}:{platform}"
-        cached = self.db.get_cached_image_digest(cache_key)
+        try:
+            cached = self.db.get_cached_image_digest(cache_key)
+        except Exception as e:
+            logger.warning(f"Failed to check image cache: {e}")
+            cached = None
         if cached:
             return json.loads(cached["manifest_json"])
         try:
@@ -695,16 +703,18 @@ class UpdateChecker:
         except TransientRegistryError:
             logger.warning(f"Transient registry failure resolving the running image {image_digest[:16]}...")
             return None
-        if not result:
-            return None
-        self.db.cache_image_digest(
-            cache_key=cache_key,
-            digest=image_digest,
-            manifest_json=json.dumps(result["manifest"]),
-            registry_url=result["registry"],
-            ttl_seconds=CACHE_TTL_DIGEST,
-        )
-        return result["manifest"]
+        manifest = result["manifest"] if result else None
+        try:
+            self.db.cache_image_digest(
+                cache_key=cache_key,
+                digest=image_digest,
+                manifest_json=json.dumps(manifest),
+                registry_url=result["registry"] if result else None,
+                ttl_seconds=CACHE_TTL_DIGEST if result else CACHE_TTL_MISSING_DIGEST,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to cache image digest: {e}")
+        return manifest
 
     @staticmethod
     def _manifest_version(manifest: Optional[Dict]) -> Optional[str]:
@@ -780,12 +790,12 @@ class UpdateChecker:
             logger.warning(f"[{container.get('name', 'unknown')}] Error inspecting running image: {e}")
         return None
 
-    def _agent_platform(self, host_id: Optional[str]) -> str:
-        """Fallback when the agent didn't report the image's platform: the agent's own architecture."""
+    def _agent_platform(self, host_id: Optional[str]) -> Optional[str]:
+        """Fallback when the agent didn't report the image's platform: the agent's own architecture, if known."""
         with self.db.get_session() as session:
             agent = session.query(Agent).filter_by(host_id=host_id).first()
             arch = agent.agent_arch if agent else None
-        return f"linux/{arch}" if arch else DEFAULT_PLATFORM
+        return f"linux/{arch}" if arch else None
 
     def _get_verified_image(self, composite_key: str) -> Optional[Dict[str, str]]:
         with self.db.get_session() as session:

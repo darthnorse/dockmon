@@ -24,7 +24,7 @@ from checker_fakes import (
     registry_result,
     update_record,
 )
-from updates.update_checker import UpdateChecker
+from updates.update_checker import CACHE_TTL_MISSING_DIGEST, UpdateChecker
 
 pytestmark = pytest.mark.usefixtures("changelog_stub", "credentials_stub")
 
@@ -517,3 +517,68 @@ async def test_an_unresolvable_running_index_keeps_the_update():
     result = await run_check(checker, container_dict())
 
     assert_subset(result, update_available=True)
+
+
+def other_platforms_only_routes():
+    return {
+        "app:stable": registry_result(LATEST, manifest=index_manifest()),
+        f"app:stable@{CURRENT}": registry_result(CURRENT, manifest=index_manifest(arm64=digest("8"))),
+    }
+
+
+async def test_an_unknown_platform_never_suppresses_an_update_for_other_platforms():
+    # No image record and no agent arch: linux/amd64 is only a guess, and on an arm64 host the arm64 entry changed
+    checker = make_checker({"app:stable": registry_result(LATEST, manifest=index_manifest())})
+
+    result = await run_check(checker, container_dict(repo_digests=repo_digests(CURRENT)))
+
+    assert_subset(result, update_available=True)
+
+
+async def test_the_agents_arch_is_a_known_platform_for_the_other_platforms_check():
+    checker = make_checker(other_platforms_only_routes(), agent_arch="amd64")
+
+    result = await run_check(checker, container_dict(repo_digests=repo_digests(CURRENT)))
+
+    assert_subset(result, update_available=False)
+
+
+def route_cache(checker, entries):
+    checker.db.get_cached_image_digest.side_effect = lambda key: entries.get(key)
+
+
+async def test_a_running_digest_missing_from_the_registry_is_cached_as_missing():
+    client = FakeClient(repo_digests=repo_digests(CURRENT))
+    checker = make_checker({
+        "app:stable": registry_result(LATEST, manifest=index_manifest()),
+        f"app:stable@{CURRENT}": None,
+    }, client=client)
+
+    await run_check(checker, container_dict())
+
+    stored = {call.kwargs["cache_key"]: call.kwargs for call in checker.db.cache_image_digest.call_args_list}
+    missing = stored[f"{CURRENT}:linux/amd64"]
+    assert json.loads(missing["manifest_json"]) is None
+    assert missing["ttl_seconds"] == CACHE_TTL_MISSING_DIGEST
+
+
+async def test_a_cached_missing_running_digest_is_not_fetched_again():
+    client = FakeClient(repo_digests=repo_digests(CURRENT))
+    checker = make_checker({"app:stable": registry_result(LATEST, manifest=index_manifest())}, client=client)
+    route_cache(checker, {f"{CURRENT}:linux/amd64": {"digest": CURRENT, "manifest_json": "null", "registry_url": None}})
+
+    result = await run_check(checker, container_dict())
+
+    assert checker.registry.refs() == ["app:stable"]
+    assert_subset(result, update_available=True)
+
+
+async def test_a_failing_cache_does_not_stop_the_running_digest_lookup():
+    client = FakeClient(repo_digests=repo_digests(CURRENT))
+    checker = make_checker(other_platforms_only_routes(), client=client)
+    checker.db.get_cached_image_digest.side_effect = RuntimeError("database is locked")
+    checker.db.cache_image_digest.side_effect = RuntimeError("database is locked")
+
+    result = await run_check(checker, container_dict())
+
+    assert_subset(result, update_available=False)

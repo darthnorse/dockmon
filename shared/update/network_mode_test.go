@@ -76,7 +76,7 @@ func TestNetworkModeNetwork(t *testing.T) {
 func TestExtractNetworkConfig_NetworkModeByIDPicksThatNetwork(t *testing.T) {
 	// Map iteration order is random; repeat so a lucky fallback pick cannot pass.
 	for i := 0; i < 50; i++ {
-		primary, additional, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID), false)
+		primary, additional, _, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID))
 		if primary == nil || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want lan", i, primary)
 		}
@@ -147,37 +147,36 @@ func onBridgeInspect(networkMode string, custom map[string]int) *container.Inspe
 	}
 }
 
-// A create-time endpoint naming any network other than NetworkMode's replaces the default
-// bridge, so on the bridge every custom network is connected after create.
+// On the attached default bridge ModeNetwork is "bridge", so Update can send the bridge endpoint
+// with the custom ones; a create-time custom endpoint alone would replace the bridge.
 func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
 	cases := []struct {
 		name        string
 		networkMode string
 		custom      map[string]int
 		wantPrimary string
-		wantAttach  PrimaryAttach
 		wantExtra   []string
 	}{
-		{"bridge + static", "bridge", map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
-		{"default + static", "default", map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
-		{"bridge by network ID", bridgeNetworkID, map[string]int{"lan": 1}, "lan", PrimaryAttachAfterCreate, nil},
-		{"two static: first by name", "bridge", map[string]int{"lan": 1, "be": 2}, "be", PrimaryAttachAfterCreate, []string{"lan"}},
-		{"static preferred over plain", "bridge", map[string]int{"a-plain": 0, "lan": 1}, "lan", PrimaryAttachAfterCreate, []string{"a-plain"}},
-		{"plain is connected, not dropped", "bridge", map[string]int{"lan": 0}, "", PrimaryAttachByAPI, []string{"lan"}},
-		{"all plain", "bridge", map[string]int{"a": 0, "b": 0}, "", PrimaryAttachByAPI, []string{"a", "b"}},
+		{"bridge + static", "bridge", map[string]int{"lan": 1}, "lan", nil},
+		{"default + static", "default", map[string]int{"lan": 1}, "lan", nil},
+		{"bridge by network ID", bridgeNetworkID, map[string]int{"lan": 1}, "lan", nil},
+		{"two static: first by name", "bridge", map[string]int{"lan": 1, "be": 2}, "be", []string{"lan"}},
+		{"static preferred over plain", "bridge", map[string]int{"a-plain": 0, "lan": 1}, "lan", []string{"a-plain"}},
+		{"plain is connected, not dropped", "bridge", map[string]int{"lan": 0}, "", []string{"lan"}},
+		{"all plain", "bridge", map[string]int{"a": 0, "b": 0}, "", []string{"a", "b"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assertNetworkSplit(t, func() *container.InspectResponse { return onBridgeInspect(tc.networkMode, tc.custom) }, false, tc.wantPrimary, tc.wantAttach, tc.wantExtra)
+			assertNetworkSplit(t, func() *container.InspectResponse { return onBridgeInspect(tc.networkMode, tc.custom) }, tc.wantPrimary, "bridge", tc.wantExtra)
 		})
 	}
 }
 
 // assertNetworkSplit rebuilds the inspect each iteration so map order varies.
-func assertNetworkSplit(t *testing.T, inspect func() *container.InspectResponse, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
+func assertNetworkSplit(t *testing.T, inspect func() *container.InspectResponse, wantPrimary, wantMode string, wantExtra []string) {
 	t.Helper()
 	for i := 0; i < 50; i++ {
-		primary, additional, attach := extractNetworkConfig(quietLogger(), inspect(), isPodman)
+		primary, additional, attach, mode := extractNetworkConfig(quietLogger(), inspect())
 		var gotPrimary string
 		if primary != nil {
 			if len(primary.EndpointsConfig) != 1 {
@@ -185,8 +184,8 @@ func assertNetworkSplit(t *testing.T, inspect func() *container.InspectResponse,
 			}
 			gotPrimary = slices.Sorted(maps.Keys(primary.EndpointsConfig))[0]
 		}
-		if gotPrimary != wantPrimary || attach != wantAttach {
-			t.Fatalf("iteration %d: primary %q attach %v, want %q attach %v", i, gotPrimary, attach, wantPrimary, wantAttach)
+		if gotPrimary != wantPrimary || attach != PrimaryAttachByAPI || mode != wantMode {
+			t.Fatalf("iteration %d: primary %q attach %v mode %q, want %q attach %v mode %q", i, gotPrimary, attach, mode, wantPrimary, PrimaryAttachByAPI, wantMode)
 		}
 		if got := slices.Sorted(maps.Keys(additional)); !slices.Equal(got, wantExtra) {
 			t.Fatalf("iteration %d: additional %v, want %v", i, got, wantExtra)
@@ -201,20 +200,20 @@ func TestExtractNetworkConfig_Fallback(t *testing.T) {
 		name            string
 		networkMode     string
 		bridgeOnInspect bool
-		podman          bool
 		custom          map[string]int
 		wantPrimary     string
+		wantMode        string
 		wantExtra       []string
 	}{
-		{"mode network disconnected, plain", "gone", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
-		{"bridge disconnected, plain", "bridge", false, false, map[string]int{"lan": 0}, "", []string{"lan"}},
-		{"two plain", "gone", false, false, map[string]int{"a": 0, "b": 0}, "", []string{"a", "b"}},
-		{"static preferred over plain", "gone", false, false, map[string]int{"a-plain": 0, "lan": 1}, "lan", []string{"a-plain"}},
-		{"two static: first by name", "gone", false, false, map[string]int{"lan": 1, "be": 2}, "be", []string{"lan"}},
-		{"bridge disconnected, static", "bridge", false, false, map[string]int{"lan": 1}, "lan", nil},
-		{"podman default and plain", "bridge", false, true, map[string]int{"podman": 0, "lan": 0}, "", []string{"lan", "podman"}},
-		{"podman default and static", "bridge", false, true, map[string]int{"podman": 0, "lan": 1}, "lan", []string{"podman"}},
-		{"podman with a bridge entry", "bridge", true, true, map[string]int{"lan": 1}, "lan", nil},
+		{"mode network disconnected, plain", "gone", false, map[string]int{"lan": 0}, "", "", []string{"lan"}},
+		{"bridge disconnected, plain", "bridge", false, map[string]int{"lan": 0}, "", "", []string{"lan"}},
+		{"two plain", "gone", false, map[string]int{"a": 0, "b": 0}, "", "", []string{"a", "b"}},
+		{"static preferred over plain", "gone", false, map[string]int{"a-plain": 0, "lan": 1}, "lan", "", []string{"a-plain"}},
+		{"two static: first by name", "gone", false, map[string]int{"lan": 1, "be": 2}, "be", "", []string{"lan"}},
+		{"bridge disconnected, static", "bridge", false, map[string]int{"lan": 1}, "lan", "", nil},
+		{"podman default and plain", "bridge", false, map[string]int{"podman": 0, "lan": 0}, "", "", []string{"lan", "podman"}},
+		{"podman default and static", "bridge", false, map[string]int{"podman": 0, "lan": 1}, "lan", "", []string{"podman"}},
+		{"podman with a bridge entry", "bridge", true, map[string]int{"lan": 1}, "lan", "bridge", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,7 +224,7 @@ func TestExtractNetworkConfig_Fallback(t *testing.T) {
 				}
 				return i
 			}
-			assertNetworkSplit(t, inspect, tc.podman, tc.wantPrimary, PrimaryAttachByAPI, tc.wantExtra)
+			assertNetworkSplit(t, inspect, tc.wantPrimary, tc.wantMode, tc.wantExtra)
 		})
 	}
 }
@@ -290,7 +289,7 @@ func shortIDDuplicateInspect() *container.InspectResponse {
 
 func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		primary, additional, attach := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect(), false)
+		primary, additional, attach, _ := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect())
 		if primary == nil || len(primary.EndpointsConfig) != 1 || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want only lan", i, primary)
 		}

@@ -11,13 +11,12 @@ import (
 
 const configuredMAC = "02:42:dc:00:00:5a"
 
-func extractedWithMAC(mode, mac string, primary *network.NetworkingConfig, attach PrimaryAttach) *ExtractedConfig {
+func extractedWithMAC(mode, mac string, primary *network.NetworkingConfig) *ExtractedConfig {
 	return &ExtractedConfig{
 		Config:           &container.Config{},
 		MacAddress:       mustMAC(mac),
 		HostConfig:       &container.HostConfig{NetworkMode: container.NetworkMode(mode)},
 		NetworkingConfig: primary,
-		PrimaryAttach:    attach,
 	}
 }
 
@@ -43,7 +42,7 @@ func TestCreateNetworkingConfig_MACOnPrimaryEndpointFromAPI144(t *testing.T) {
 	primary := &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{
 		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
-	ec := extractedWithMAC("lan", configuredMAC, primary, PrimaryAttachAtCreate)
+	ec := extractedWithMAC("lan", configuredMAC, primary)
 
 	got := createNetworkingConfig(ec, true, "1.51")
 
@@ -61,7 +60,7 @@ func TestCreateNetworkingConfig_MACOnPrimaryEndpointFromAPI144(t *testing.T) {
 func TestCreateNetworkingConfig_MACOnModeNetworkWithoutStaticConfig(t *testing.T) {
 	for _, mode := range []string{"bridge", "lan", "8f2c3d4e5a6b"} {
 		t.Run(mode, func(t *testing.T) {
-			got := createNetworkingConfig(extractedWithMAC(mode, configuredMAC, nil, PrimaryAttachByAPI), false, "1.51")
+			got := createNetworkingConfig(extractedWithMAC(mode, configuredMAC, nil), false, "1.51")
 			if mac, _ := endpointMAC(got, mode); mac != configuredMAC {
 				t.Errorf("%s endpoint MAC = %q, want %q", mode, mac, configuredMAC)
 			}
@@ -74,7 +73,7 @@ func TestCreateNetworkingConfig_MACOnBridgeKeepsOtherCreateEndpoint(t *testing.T
 		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 
-	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachByAPI), true, "1.51")
+	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary), true, "1.51")
 
 	if mac, _ := endpointMAC(got, "bridge"); mac != configuredMAC {
 		t.Errorf("bridge endpoint MAC = %q, want %q", mac, configuredMAC)
@@ -89,7 +88,7 @@ func TestCreateNetworkingConfig_PrimaryConnectedAfterCreateIsNotSent(t *testing.
 		"lan": {IPAMConfig: &network.EndpointIPAMConfig{IPv4Address: netip.MustParseAddr("172.30.0.10")}},
 	}}
 
-	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary, PrimaryAttachAfterCreate), false, "1.51")
+	got := createNetworkingConfig(extractedWithMAC("bridge", configuredMAC, primary), false, "1.51")
 
 	if _, ok := endpointMAC(got, "lan"); ok {
 		t.Error("lan is connected after create and must not be sent at create")
@@ -119,7 +118,7 @@ func TestCreateNetworkingConfig_UnchangedWithoutMACOrBelowAPI144(t *testing.T) {
 			if tc.atCreate {
 				want = primary
 			}
-			got := createNetworkingConfig(extractedWithMAC(tc.mode, tc.mac, primary, PrimaryAttachAtCreate), tc.atCreate, tc.api)
+			got := createNetworkingConfig(extractedWithMAC(tc.mode, tc.mac, primary), tc.atCreate, tc.api)
 			if got != want {
 				t.Errorf("got %#v, want the extracted config untouched (%#v)", got, want)
 			}

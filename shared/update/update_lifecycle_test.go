@@ -82,15 +82,7 @@ type containerSpec struct {
 
 func (e *lifecycleEnv) create(spec containerSpec) string {
 	e.t.Helper()
-	cfg := &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}}
-	if spec.unhealthy {
-		cfg.Healthcheck = &container.HealthConfig{
-			Test:     []string{"CMD-SHELL", "exit 1"},
-			Interval: time.Second,
-			Timeout:  time.Second,
-			Retries:  1,
-		}
-	}
+	cfg := lifecycleConfig(spec.unhealthy)
 	hostCfg := &container.HostConfig{}
 	if spec.networkMode != "" {
 		hostCfg.NetworkMode = container.NetworkMode(spec.networkMode)
@@ -105,6 +97,19 @@ func (e *lifecycleEnv) create(spec containerSpec) string {
 		}
 	}
 	return resp.ID
+}
+
+func lifecycleConfig(unhealthy bool) *container.Config {
+	cfg := &container.Config{Image: lifecycleOldImage, Cmd: []string{"sleep", "600"}}
+	if unhealthy {
+		cfg.Healthcheck = &container.HealthConfig{
+			Test:     []string{"CMD-SHELL", "exit 1"},
+			Interval: time.Second,
+			Timeout:  time.Second,
+			Retries:  1,
+		}
+	}
+	return cfg
 }
 
 type updateRun struct {

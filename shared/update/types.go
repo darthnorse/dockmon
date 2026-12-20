@@ -86,12 +86,15 @@ type ExtractedConfig struct {
 	NetworkingConfig *network.NetworkingConfig
 	PrimaryAttach    PrimaryAttach
 	AdditionalNets   map[string]*network.EndpointSettings
-	ContainerName    string
+	// ModeNetwork is the attached network NetworkMode names, by its key in inspect ("bridge" for
+	// the default bridge), or "" when NetworkMode names no attached network.
+	ModeNetwork   string
+	ContainerName string
 	// MacAddress is the MAC configured on the old container, nil when Docker assigned it.
 	MacAddress network.HardwareAddr
 }
 
-// PrimaryAttach says when NetworkingConfig's single endpoint may be attached to the new container.
+// PrimaryAttach says when NetworkingConfig's endpoints may be attached to the new container.
 type PrimaryAttach int
 
 const (
@@ -101,9 +104,6 @@ const (
 	// PrimaryAttachAtCreate is for the network NetworkMode names. Docker attaches it at create, so
 	// its endpoint must go with the create request on every API: a later connect is a silent no-op.
 	PrimaryAttachAtCreate
-	// PrimaryAttachAfterCreate is for a container on the default bridge: a create-time endpoint
-	// for a custom network would replace the bridge, so it is connected after create.
-	PrimaryAttachAfterCreate
 )
 
 // DependentContainer holds info about a container that depends on another

@@ -18,7 +18,7 @@ import pytest
 import websocket.connection as connection_module
 from realtime import ContainerStats, RealtimeMonitor
 from utils.response_filtering import DROP, PRUNE, WS_HOST_VISIBILITY, filter_ws_host_visibility
-from websocket.connection import MESSAGE_CAPABILITY_MAP, ConnectionManager
+from websocket.connection import MESSAGE_CAPABILITY_MAP, ConnectionManager, UserPrincipal
 
 EMITTED_WS_TYPES = {
     # docker_monitor/monitor.py
@@ -222,7 +222,7 @@ ALL_CAPS = {"containers.view", "hosts.view", "events.view", "batch.view", "stack
 async def _manager_with(*connections):
     manager = ConnectionManager()
     for ws, user_id, caps, visible in connections:
-        await manager.connect(ws, user_id=user_id, capabilities=caps, visible_host_ids=visible)
+        await manager.connect(ws, UserPrincipal(user_id), capabilities=caps, visible_host_ids=visible)
     return manager
 
 
@@ -277,8 +277,7 @@ class TestBroadcastFailClosed:
     async def test_env_filter_composes_with_host_prune(self):
         scoped = FakeWebSocket()
         manager = await _manager_with((scoped, 1, ALL_CAPS - {"containers.view_env"}, {"h2"}))
-        with patch.object(connection_module, "has_capability_for_user", return_value=False):
-            await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         containers = scoped.sent[0]["data"]["containers"]
         assert [c["host_id"] for c in containers] == ["h2"]
         assert all("env" not in c for c in containers)
@@ -286,8 +285,7 @@ class TestBroadcastFailClosed:
     async def test_unrestricted_payload_is_byte_identical_to_input(self):
         admin = FakeWebSocket()
         manager = await _manager_with((admin, 1, ALL_CAPS, None))
-        with patch.object(connection_module, "has_capability_for_user", return_value=True):
-            await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         assert admin.sent == [CONTAINERS_UPDATE]
 
 
@@ -370,14 +368,14 @@ class TestRealtimeRevocation:
 class TestBroadcastResilience:
     async def test_transform_failure_skips_only_that_connection(self):
         broken, healthy = FakeWebSocket(), FakeWebSocket()
-        manager = await _manager_with((broken, 1, ALL_CAPS, None), (healthy, 2, ALL_CAPS, None))
+        manager = await _manager_with((broken, 1, ALL_CAPS - {"containers.view_env"}, None), (healthy, 2, ALL_CAPS, None))
 
-        def explode(message, user_id):
-            if user_id == 1:
-                raise RuntimeError("cache down")
+        def explode(message, can_view_env):
+            if not can_view_env:
+                raise RuntimeError("filter failed")
             return message
 
-        with patch.object(manager, "_filter_container_message", side_effect=explode):
+        with patch.object(connection_module, "filter_ws_container_message", side_effect=explode):
             await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         assert broken.sent == []
         assert healthy.sent == [CONTAINERS_UPDATE]

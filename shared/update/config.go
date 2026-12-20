@@ -238,7 +238,6 @@ func extractNetworkConfig(
 	networks := inspect.NetworkSettings.Networks
 	networkMode := string(inspect.HostConfig.NetworkMode)
 
-	// Handle special network modes - no network config needed
 	if strings.HasPrefix(networkMode, "container:") || networkMode == "host" || networkMode == "none" {
 		return nil, nil, PrimaryAttachByAPI, ""
 	}

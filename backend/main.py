@@ -35,6 +35,7 @@ from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import FileResponse, JSONResponse
 from database import (
     scoped_alert_query,
+    ApiKey,
     DatabaseManager,
     GlobalSettings as GlobalSettingsDB,
     ContainerUpdate,
@@ -81,9 +82,10 @@ from backup.paths import BackupPaths
 from backup.scheduler import BackupScheduler
 from security.audit import security_audit
 from security.rate_limiting import rate_limiter, rate_limit_auth, rate_limit_hosts, rate_limit_containers, rate_limit_notifications, rate_limit_default
-from auth.api_key_auth import get_current_user_or_api_key as get_current_user, require_capability, check_auth_capability, has_capability_for_user, get_capabilities_for_user, Capabilities, get_visible_host_ids_for_auth, get_visible_host_ids_for_user, filter_visible_hosts, visible_host_models, host_is_visible, require_host_access, require_source_host_access, check_host_access, check_composite_keys_visible, check_host_ids_visible
+from auth.api_key_auth import BEARER_PREFIX, _check_ip_allowed, validate_api_key
+from auth.api_key_auth import get_current_user_or_api_key as get_current_user, require_capability, check_auth_capability, has_capability_for_user, Capabilities, get_visible_host_ids_for_auth, get_visible_host_ids_for_user, filter_visible_hosts, visible_host_models, host_is_visible, require_host_access, require_source_host_access, check_host_access, check_composite_keys_visible, check_host_ids_visible
 from auth.utils import get_auditable_user_info
-from websocket.connection import ConnectionManager, DateTimeEncoder
+from websocket.connection import API_KEY_TOPICS, ApiKeyPrincipal, ConnectionManager, DateTimeEncoder, Principal, UserPrincipal
 from websocket.rate_limiter import ws_rate_limiter
 from docker_monitor.monitor import DockerMonitor
 from docker_monitor.stats_history import live_window_points
@@ -6170,61 +6172,128 @@ def _find_container_host(containers, container_id: str, host_id: Optional[str] =
     return None
 
 
+async def _authenticate_ws(websocket: WebSocket, session_id: Optional[str]) -> Optional[Principal]:
+    """Principal for a /ws handshake, or None after closing the socket. A DockMon
+    API key wins over a session cookie; any other Authorization header (e.g. basic
+    auth forwarded by a reverse proxy) is ignored."""
+    client_ip = get_client_ip_ws(websocket)
+    authorization = websocket.headers.get("authorization", "")
+    if authorization.startswith(f"{BEARER_PREFIX}dockmon_"):
+        return await _authenticate_ws_api_key(websocket, authorization[len(BEARER_PREFIX):], client_ip)
+    return await _authenticate_ws_session(websocket, session_id, client_ip)
+
+
+async def _authenticate_ws_api_key(websocket: WebSocket, api_key: str, client_ip: str) -> Optional[ApiKeyPrincipal]:
+    key_info = validate_api_key(api_key, client_ip, monitor.db)
+    if key_info is None:
+        await websocket.close(code=1008, reason="Invalid API key")
+        return None
+    logger.debug(f"WebSocket authenticated for API key: {key_info['api_key_name']}")
+    return ApiKeyPrincipal(
+        api_key_id=key_info["api_key_id"],
+        group_id=key_info["group_id"],
+        created_by_user_id=key_info["created_by_user_id"],
+        client_ip=client_ip,
+        expires_at=key_info["expires_at"],
+    )
+
+
+async def _authenticate_ws_session(websocket: WebSocket, session_id: Optional[str], client_ip: str) -> Optional[UserPrincipal]:
+    if not session_id:
+        logger.warning("WebSocket connection attempted without session cookie")
+        await websocket.close(code=1008, reason="Authentication required")
+        return None
+
+    from auth.cookie_sessions import cookie_session_manager
+    session_data = cookie_session_manager.validate_session(session_id, client_ip)
+    if not session_data:
+        logger.warning(f"WebSocket connection with invalid session from {client_ip}")
+        await websocket.close(code=1008, reason="Invalid or expired session")
+        return None
+
+    user_id = session_data.get("user_id")
+    if not await _validate_ws_user(monitor.db, websocket, user_id):
+        return None
+    logger.debug(f"WebSocket authenticated for user: {session_data.get('username')}")
+    return UserPrincipal(user_id)
+
+
+async def _validate_ws_api_key(websocket: WebSocket, principal: ApiKeyPrincipal) -> bool:
+    """Check that the key is still active and admits the socket's IP. Close the WebSocket if not."""
+    with monitor.db.get_session() as db_session:
+        api_key = db_session.query(ApiKey).filter(ApiKey.id == principal.api_key_id).first()
+        if api_key is None or api_key.revoked_at is not None:
+            await websocket.close(code=4401, reason="API key revoked")
+            return False
+        if api_key.allowed_ips and not _check_ip_allowed(principal.client_ip, api_key.allowed_ips):
+            await websocket.close(code=4403, reason="IP address no longer allowed")
+            return False
+    return True
+
+
+async def _validate_ws_principal(websocket: WebSocket, principal: Principal) -> bool:
+    if isinstance(principal, ApiKeyPrincipal):
+        return await _validate_ws_api_key(websocket, principal)
+    return await _validate_ws_user(monitor.db, websocket, principal.user_id)
+
+
+async def _close_when_api_key_expires(websocket: WebSocket, expires_at: datetime) -> None:
+    await asyncio.sleep(max((expires_at - datetime.now(timezone.utc)).total_seconds(), 0))
+    await monitor.manager.disconnect(websocket)
+    await websocket.close(code=4401, reason="API key expired")
+
+
+async def _set_api_key_topics(websocket: WebSocket, principal: Principal, message: dict) -> None:
+    """Handle subscribe/unsubscribe of optional topics; browser sessions already get everything."""
+    if not isinstance(principal, ApiKeyPrincipal):
+        return
+    topics = message.get("topics")
+    if not isinstance(topics, list) or not all(isinstance(t, str) and t in API_KEY_TOPICS for t in topics):
+        await websocket.send_text(json.dumps({
+            "type": "error",
+            "error": "invalid_topics",
+            "message": f"topics must be a list of: {', '.join(sorted(API_KEY_TOPICS))}",
+        }))
+        return
+    if message["type"] == "subscribe":
+        await monitor.manager.set_topics(websocket, principal.topics | set(topics))
+    else:
+        await monitor.manager.set_topics(websocket, principal.topics - set(topics))
+
+
 @app.websocket("/ws")
 @app.websocket("/ws/")
 async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = Cookie(None)):
-    """WebSocket endpoint for real-time updates with authentication"""
+    """WebSocket endpoint for real-time updates; a session cookie or an API key"""
     # Generate a unique connection ID for rate limiting
     connection_id = f"ws_{id(websocket)}_{time.time()}"
 
     # Authenticate before accepting connection
-    if not session_id:
-        logger.warning("WebSocket connection attempted without session cookie")
-        await websocket.close(code=1008, reason="Authentication required")
+    principal = await _authenticate_ws(websocket, session_id)
+    if principal is None:
         return
-
-    # Validate session using v2 auth
-    from auth.cookie_sessions import cookie_session_manager
-    client_ip = get_client_ip_ws(websocket)
-    session_data = cookie_session_manager.validate_session(session_id, client_ip)
-
-    if not session_data:
-        logger.warning(f"WebSocket connection with invalid session from {client_ip}")
-        await websocket.close(code=1008, reason="Invalid or expired session")
-        return
-
-    ws_user_id = session_data.get("user_id")
-    if ws_user_id:
-        if not await _validate_ws_user(monitor.db, websocket, ws_user_id):
-            return
-
-    # Get user_id for capability-based filtering
-    user_id = ws_user_id
-    user_caps = set(get_capabilities_for_user(user_id)) if user_id else set()
-    can_view_env = user_id is not None and has_capability_for_user(user_id, Capabilities.CONTAINERS_VIEW_ENV)
-
-    logger.debug(f"WebSocket authenticated for user: {session_data.get('username')}")
+    expiry_task = None
 
     try:
-        # Accept connection and subscribe to events
-        # Pass user_id for per-connection capability filtering
         generation = monitor.manager.visibility_generation
-        visible_hosts = get_visible_host_ids_for_user(user_id)
-        await monitor.manager.connect(websocket, user_id=user_id, capabilities=user_caps, visible_host_ids=visible_hosts)
+        user_caps = principal.capabilities()
+        visible_hosts = principal.visible_hosts()
+        await monitor.manager.connect(websocket, principal=principal, capabilities=user_caps, visible_host_ids=visible_hosts)
         if monitor.manager.visibility_generation != generation:
             # A revoke landed during accept(), before this socket was registered: re-run
-            # every connect-time check so the stale user/caps/scope are not kept
-            if not await _validate_ws_user(monitor.db, websocket, user_id):
+            # every connect-time check so the stale principal/caps/scope are not kept
+            if not await _validate_ws_principal(websocket, principal):
                 return
-            await monitor.manager.refresh_capabilities_for_user(user_id)
-            await monitor.manager.refresh_visible_hosts_for_user(user_id)
-            # The direct sends and inbound handlers below read these locals
+            await monitor.manager.refresh_connection(websocket)
             user_caps = monitor.manager.get_capabilities(websocket)
-            can_view_env = Capabilities.CONTAINERS_VIEW_ENV in user_caps
+        # The direct sends and inbound handlers below read these locals
+        can_view_env = Capabilities.CONTAINERS_VIEW_ENV in user_caps
+        if isinstance(principal, ApiKeyPrincipal) and principal.expires_at is not None:
+            expiry_task = asyncio.create_task(_close_when_api_key_expires(websocket, principal.expires_at))
         await monitor.realtime.subscribe_to_events(websocket)
 
         # Event-driven stats control: Start stats streams when first viewer connects
-        if len(monitor.manager.active_connections) == 1:
+        if principal.counts_as_viewer and monitor.manager.viewer_count() == 1:
             # This is the first viewer - start stats streams immediately
             from stats_client import get_stats_client
             stats_client = get_stats_client()
@@ -6294,7 +6363,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
 
         # Send immediate containers_update with stats/sparklines so frontend doesn't wait for next poll
         # This eliminates the 5-10 second delay when opening container drawers on page load
-        if "containers.view" in user_caps:
+        if "containers.view" in user_caps and principal.receives("containers_update"):
             broadcast_data = {
                 "timestamp": datetime.now(timezone.utc).isoformat() + 'Z',
                 "containers": filter_container_env(containers_data, can_view_env)
@@ -6345,7 +6414,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                     if host_id is None:
                         host_id = _find_container_host(await monitor.get_containers(), container_id, wanted_host, visible_hosts)
                     if host_id is None:
-                        logger.info(f"subscribe_stats refused for {container_id[:12]}: container not visible to user {user_id}")
+                        logger.info(f"subscribe_stats refused for {container_id[:12]}: container not visible to {principal}")
                         continue
                     await monitor.realtime.subscribe_to_stats(websocket, container_id, host_id)
                     client = monitor.clients.get(host_id)
@@ -6399,12 +6468,17 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
             elif message.get("type") == "ping":
                 await websocket.send_text(json.dumps({"type": "pong"}, cls=DateTimeEncoder))
 
+            elif message.get("type") in ("subscribe", "unsubscribe"):
+                await _set_api_key_topics(websocket, principal, message)
+
     except WebSocketDisconnect:
         logger.info(f"WebSocket disconnected: {connection_id}")
     except Exception as e:
         logger.error(f"WebSocket error for {connection_id}: {e}", exc_info=True)
     finally:
         # Always cleanup, regardless of how we exited
+        if expiry_task is not None:
+            expiry_task.cancel()
         await monitor.manager.disconnect(websocket)
         await monitor.realtime.unsubscribe_from_events(websocket)
         await monitor.realtime.unsubscribe_all_stats(websocket)
@@ -6412,7 +6486,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
         monitor.stats_manager.clear_modal_containers_for_connection(connection_id)
 
         # Stop streams on last viewer disconnect, unless persistence keeps them live.
-        if len(monitor.manager.active_connections) == 0:
+        if principal.counts_as_viewer and monitor.manager.viewer_count() == 0:
             persistence_on = getattr(monitor.settings, 'stats_persistence_enabled', False)
             if not persistence_on:
                 from stats_client import get_stats_client

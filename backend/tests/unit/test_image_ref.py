@@ -8,7 +8,7 @@ image *name* only - not the tag (Issue #220) or the registry host.
 """
 
 import pytest
-from utils.image_ref import extract_image_repository, has_tag, is_registry_host, with_implicit_latest
+from utils.image_ref import extract_image_repository, has_tag, is_registry_host, with_implicit_latest, without_tag
 
 
 class TestStripsTag:
@@ -105,3 +105,15 @@ def test_with_implicit_latest(image_ref, expected):
 ])
 def test_is_registry_host(segment, expected):
     assert is_registry_host(segment) is expected
+
+
+@pytest.mark.parametrize("ref, expected", [
+    ("nginx:1.25", "nginx"),
+    ("ghcr.io/org/app:latest", "ghcr.io/org/app"),
+    ("registry:5000/app", "registry:5000/app"),
+    ("registry:5000/app:2", "registry:5000/app"),
+    ("ghcr.io/org/app@sha256:" + "a" * 64, "ghcr.io/org/app"),
+    ("app:1@sha256:" + "a" * 64, "app"),
+])
+def test_without_tag_keeps_registry_and_repository(ref, expected):
+    assert without_tag(ref) == expected

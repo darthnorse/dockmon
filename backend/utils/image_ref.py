@@ -52,6 +52,12 @@ def has_tag(image_ref: str) -> bool:
     return image_ref.rfind(":") > image_ref.rfind("/")
 
 
+def without_tag(image_ref: str) -> str:
+    """The registry and repository a reference names, without its tag or digest."""
+    ref = image_ref.split("@", 1)[0]
+    return ref.rsplit(":", 1)[0] if has_tag(ref) else ref
+
+
 def with_implicit_latest(image_ref: str) -> str:
     return image_ref if has_tag(image_ref) else f"{image_ref}:latest"
 
@@ -88,11 +94,6 @@ def extract_image_repository(image_ref: Optional[str]) -> str:
         if is_registry_host(head):
             ref = rest
 
-    # Drop the tag. The tag separator is a ':' in the final path segment; a ':'
-    # before the last '/' belongs to a registry port, not a tag.
-    last_slash = ref.rfind("/")
-    last_colon = ref.rfind(":")
-    if last_colon > last_slash:
-        ref = ref[:last_colon]
+    ref = without_tag(ref)
 
     return ref

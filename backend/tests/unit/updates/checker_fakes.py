@@ -80,6 +80,9 @@ class FakeRegistry:
             raise route
         return route
 
+    async def resolve_digest(self, image_ref, image_digest, **kwargs):
+        return await self.resolve_tag(f"{image_ref}@{image_digest}", **kwargs)
+
     def refs(self):
         return [ref for ref, _ in self.calls]
 
@@ -219,3 +222,17 @@ def monitored_container(container):
         **{name: container.get(name) for name in CHECKER_ONLY_FIELDS},
         dict=lambda: {key: value for key, value in container.items() if key not in CHECKER_ONLY_FIELDS},
     )
+
+
+def repo_digests(*digests, repo="app"):
+    return [f"{repo}@{value}" for value in digests]
+
+
+async def run_check(checker, container, **kwargs):
+    result = await checker._check_container_update(container, **kwargs)
+    assert checker.registry.unexpected == []
+    return result
+
+
+def route_cache(checker, entries):
+    checker.db.get_cached_image_digest.side_effect = lambda key: entries.get(key)

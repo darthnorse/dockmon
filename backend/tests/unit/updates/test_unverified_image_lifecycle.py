@@ -25,7 +25,7 @@ def test_successful_update_clears_the_mark(db):
         assert (row.container_id, row.update_available, row.check_status) == (f"{HOST_ID}:bbbbbbbbbbbb", False, None)
 
 
-@pytest.mark.parametrize("arch, platform", [("arm64", "linux/arm64"), (None, "linux/amd64")])
+@pytest.mark.parametrize("arch, platform", [("arm64", "linux/arm64"), (None, None)])
 def test_agent_platform_comes_from_the_agent_record(db, arch, platform):
     with db.get_session() as session:
         session.add(DockerHostDB(id=HOST_ID, name="agent-1", url="agent://", connection_type="agent", is_active=True))
@@ -37,5 +37,5 @@ def test_agent_platform_comes_from_the_agent_record(db, arch, platform):
     assert UpdateChecker(db=db)._agent_platform(HOST_ID) == platform
 
 
-def test_host_without_an_agent_defaults_to_amd64(db):
-    assert UpdateChecker(db=db)._agent_platform(HOST_ID) == "linux/amd64"
+def test_host_without_an_agent_has_no_known_platform(db):
+    assert UpdateChecker(db=db)._agent_platform(HOST_ID) is None

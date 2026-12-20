@@ -24,7 +24,10 @@ CACHE_TTL_LATEST = int(os.getenv('DOCKMON_CACHE_TTL_LATEST', 30 * 60))  # 30 min
 CACHE_TTL_PINNED = int(os.getenv('DOCKMON_CACHE_TTL_PINNED', 24 * 3600))  # 24 hours
 CACHE_TTL_FLOATING = int(os.getenv('DOCKMON_CACHE_TTL_FLOATING', 6 * 3600))  # 6 hours
 CACHE_TTL_DEFAULT = int(os.getenv('DOCKMON_CACHE_TTL_DEFAULT', 6 * 3600))  # 6 hours
-from updates.registry_adapter import get_registry_adapter, TransientRegistryError
+CACHE_TTL_DIGEST = int(os.getenv('DOCKMON_CACHE_TTL_DIGEST', 30 * 24 * 3600))  # 30 days: a digest never changes
+# A deleted digest stays deleted, but manifest GETs count against Docker Hub's pull limit
+CACHE_TTL_MISSING_DIGEST = 6 * 3600
+from updates.registry_adapter import OCI_VERSION_KEY, get_registry_adapter, TransientRegistryError
 from updates.changelog_resolver import resolve_changelog_url
 from alerts.engine import resolve_update_available_alerts
 from event_bus import Event, EventType, get_event_bus
@@ -32,7 +35,7 @@ from updates.types import MANIFEST_LIST_TYPES, match_platform_manifest
 from utils.keys import make_composite_key
 from utils.encryption import decrypt_password
 from utils.container_id import normalize_container_id
-from utils.image_ref import extract_image_repository, has_tag, image_platform, is_registry_host, sha256_digest_or_none
+from utils.image_ref import extract_image_repository, has_tag, image_platform, is_registry_host, sha256_digest_or_none, without_tag
 from utils.async_docker import async_docker_call
 
 logger = logging.getLogger(__name__)
@@ -360,7 +363,9 @@ class UpdateChecker:
         elif running is None:
             platform = container.get("image_platform") or self._agent_platform(container.get("host_id"))
         else:
-            platform = DEFAULT_PLATFORM
+            platform = None
+        platform_known = platform is not None
+        platform = platform or DEFAULT_PLATFORM
 
         # Get current digest from Docker API (the actual digest the container is running)
         current_digest = await self._get_container_image_digest(container, running)
@@ -420,16 +425,14 @@ class UpdateChecker:
             latest_digest = cached_result["digest"]
             registry_url = cached_result["registry_url"]
 
-            # Parse cached manifest for labels and platform digest fallback
             latest_manifest = {}
-            latest_manifest_labels = {}
             if cached_result.get("manifest_json"):
                 try:
                     parsed_manifest = json.loads(cached_result["manifest_json"])
-                    latest_manifest_labels = parsed_manifest.get("config", {}).get("config", {}).get("Labels", {}) or {}
+                except ValueError:
+                    parsed_manifest = None
+                if isinstance(parsed_manifest, dict) and isinstance(parsed_manifest.get("config", {}), dict):
                     latest_manifest = parsed_manifest
-                except (ValueError, AttributeError):
-                    pass
         else:
             # Cache miss - call registry
             try:
@@ -449,9 +452,6 @@ class UpdateChecker:
             registry_url = latest_result["registry"]
             latest_manifest = latest_result.get("manifest", {})
 
-            # Extract manifest labels
-            latest_manifest_labels = latest_manifest.get("config", {}).get("config", {}).get("Labels", {}) or {}
-
             # Store in cache for future lookups
             try:
                 ttl_seconds = self._compute_cache_ttl_seconds(floating_tag)
@@ -467,6 +467,8 @@ class UpdateChecker:
             except Exception as e:
                 logger.warning(f"Failed to cache image digest: {e}")
 
+        latest_manifest_labels = self._manifest_labels(latest_manifest)
+
         # Compare digests - Issue #105: check if latest_digest is in ANY local RepoDigest
         # This handles the case where the same image ID has multiple manifest digests
         # (e.g., after registry re-signing or manifest list updates)
@@ -479,6 +481,17 @@ class UpdateChecker:
         else:
             # Fall back to simple comparison (handles case where repo_digests not available)
             update_available = current_digest != latest_digest
+
+        # A new index can differ only for other platforms (e.g. a late riscv64 build): then this
+        # host's image is the same. The image store keeps only the index digest, so ask the registry.
+        running_manifest = None
+        running_manifest_fetched = False
+        if update_available and platform_digest and platform_known:
+            running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
+            running_manifest_fetched = True
+            if running_manifest and self._extract_platform_digest(running_manifest, platform) == platform_digest:
+                update_available = False
+                logger.info(f"[{container['name']}] {floating_tag} changed only for other platforms; the {platform} image is the same")
 
         verified_image = None
         stale = False
@@ -508,14 +521,21 @@ class UpdateChecker:
                 container_id=composite_key
             ).first()
 
-        # Extract latest version from OCI labels
-        latest_version = latest_manifest_labels.get("org.opencontainers.image.version")
+        # The OCI annotation describes the image itself; a label may be inherited from its base image
+        annotated = latest_manifest.get("annotated_version")
+        registry_version = self._manifest_version(latest_manifest)
+        if not update_available and registry_version:
+            current_version = registry_version
+        elif annotated:
+            # Compare like with like: the running image's own annotation, never a possibly inherited label.
+            # A stale check knows only the image ID, which names no manifest in the registry.
+            if not stale and not running_manifest_fetched:
+                running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
+            current_version = None if stale else (running_manifest or {}).get("annotated_version")
 
-        # Fallback to image tag when OCI version label is missing (Issue #178)
+        latest_version = registry_version or self._extract_version_from_tag(floating_tag)
         if not current_version:
             current_version = self._extract_version_from_tag(image)
-        if not latest_version:
-            latest_version = self._extract_version_from_tag(floating_tag)
 
         if current_version or latest_version:
             logger.debug(f"Version info: current={current_version}, latest={latest_version}")
@@ -667,6 +687,50 @@ class UpdateChecker:
         ids.discard(None)
         return ids
 
+    async def _running_image_manifest(self, image: str, image_digest: str, platform: str, auth) -> Optional[Dict]:
+        """The running image's digest resolved in its repository; cached for long, as a digest never changes."""
+        # Scoped to the repository: a mirror may still hold a digest another repository deleted,
+        # and one registry must not answer for a digest pulled from another.
+        cache_key = f"{without_tag(image)}@{image_digest}:{platform}"
+        try:
+            cached = self.db.get_cached_image_digest(cache_key)
+        except Exception as e:
+            logger.warning(f"Failed to check image cache: {e}")
+            cached = None
+        if cached:
+            try:
+                return json.loads(cached["manifest_json"])
+            except (TypeError, ValueError):
+                logger.warning(f"Ignoring an unreadable cache entry for {cache_key}")
+        try:
+            result = await self.registry.resolve_digest(image, image_digest, platform=platform, auth=auth)
+        except TransientRegistryError:
+            logger.warning(f"Transient registry failure resolving the running image {image_digest[:16]}...")
+            return None
+        manifest = result["manifest"] if result else None
+        try:
+            self.db.cache_image_digest(
+                cache_key=cache_key,
+                digest=image_digest,
+                manifest_json=json.dumps(manifest),
+                registry_url=result["registry"] if result else None,
+                ttl_seconds=CACHE_TTL_DIGEST if result else CACHE_TTL_MISSING_DIGEST,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to cache image digest: {e}")
+        return manifest
+
+    @staticmethod
+    def _manifest_version(manifest: Optional[Dict]) -> Optional[str]:
+        """Version of a resolved manifest: its annotation, else its config label."""
+        if not manifest:
+            return None
+        return manifest.get("annotated_version") or UpdateChecker._manifest_labels(manifest).get(OCI_VERSION_KEY)
+
+    @staticmethod
+    def _manifest_labels(manifest: Dict) -> Dict:
+        return ((manifest.get("config") or {}).get("config") or {}).get("Labels") or {}
+
     def _extract_version_from_tag(self, image_ref: str) -> Optional[str]:
         """
         Extract version string from an image reference tag.
@@ -733,12 +797,12 @@ class UpdateChecker:
             logger.warning(f"[{container.get('name', 'unknown')}] Error inspecting running image: {e}")
         return None
 
-    def _agent_platform(self, host_id: Optional[str]) -> str:
-        """Fallback when the agent didn't report the image's platform: the agent's own architecture."""
+    def _agent_platform(self, host_id: Optional[str]) -> Optional[str]:
+        """Fallback when the agent didn't report the image's platform: the agent's own architecture, if known."""
         with self.db.get_session() as session:
             agent = session.query(Agent).filter_by(host_id=host_id).first()
             arch = agent.agent_arch if agent else None
-        return f"linux/{arch}" if arch else DEFAULT_PLATFORM
+        return f"linux/{arch}" if arch else None
 
     def _get_verified_image(self, composite_key: str) -> Optional[Dict[str, str]]:
         with self.db.get_session() as session:

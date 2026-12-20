@@ -9,7 +9,7 @@ import aiohttp
 import pytest
 
 from checker_fakes import DOCKER_LIST, DOCKER_MANIFEST, OCI_INDEX, VERSION_LABEL, digest
-from updates.registry_adapter import RegistryAdapter
+from updates.registry_adapter import RegistryAdapter, TransientRegistryError, annotated_version
 
 BASE = "https://registry.example.com/v2/org/app"
 IMAGE = "registry.example.com/org/app:latest"
@@ -164,9 +164,8 @@ async def test_platform_absent_from_index_keeps_digest_with_empty_config(http):
 
 @pytest.mark.parametrize("blob_outcome", [
     FakeResponse(status=404),
-    asyncio.TimeoutError(),
-    RuntimeError("connection reset"),
-], ids=["404", "timeout", "exception"])
+    RuntimeError("malformed body"),
+], ids=["404", "exception"])
 async def test_single_manifest_blob_failure_keeps_raw_descriptor(http, blob_outcome):
     http.routes.update(single_manifest_routes())
     http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = blob_outcome
@@ -331,8 +330,8 @@ async def test_config_digest_reported_for_an_index(http, media_type, child_media
     assert result["manifest"]["config_digest"] == CONFIG
 
 
-BLOB_FAILURES = [FakeResponse(status=404), asyncio.TimeoutError(), RuntimeError("connection reset")]
-BLOB_FAILURE_IDS = ["404", "timeout", "exception"]
+BLOB_FAILURES = [FakeResponse(status=404), RuntimeError("malformed body")]
+BLOB_FAILURE_IDS = ["404", "exception"]
 
 
 @pytest.mark.parametrize("blob_outcome", BLOB_FAILURES, ids=BLOB_FAILURE_IDS)
@@ -385,3 +384,184 @@ async def test_config_digest_comes_from_the_requested_platform(http):
     result = await RegistryAdapter().resolve_tag(IMAGE, platform="linux/arm64")
 
     assert result["manifest"]["config_digest"] == arm_config
+
+
+ANNOTATED = {VERSION_LABEL: "1.2.3"}
+
+
+def annotated_index_routes(index_annotations):
+    routes = index_routes(OCI_INDEX, OCI_MANIFEST)
+    descriptors = [{"digest": AMD64, "platform": {"os": "linux", "architecture": "amd64"}}]
+    index = {"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": descriptors, "annotations": index_annotations}
+    routes[("GET", f"{BASE}/manifests/latest")] = FakeResponse(body=index, headers={"Docker-Content-Digest": TAG_DIGEST})
+    return routes
+
+
+async def test_version_from_the_platform_manifest_annotations(http):
+    http.routes.update(index_routes(DOCKER_LIST, OCI_MANIFEST))
+    child = {"schemaVersion": 2, "mediaType": OCI_MANIFEST, "config": DESCRIPTOR, "annotations": ANNOTATED}
+    http.routes[("GET", f"{BASE}/manifests/{AMD64}")] = FakeResponse(body=child)
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+async def test_version_from_the_platform_descriptor_in_the_index(http):
+    descriptors = [{"digest": AMD64, "platform": {"os": "linux", "architecture": "amd64"}, "annotations": ANNOTATED}]
+    http.routes.update(index_routes(OCI_INDEX, OCI_MANIFEST, descriptors=descriptors))
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+async def test_version_from_the_index_annotations(http):
+    http.routes.update(annotated_index_routes(ANNOTATED))
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+async def test_version_from_a_single_manifest_annotations(http):
+    http.routes.update(single_manifest_routes())
+    manifest = {"schemaVersion": 2, "mediaType": OCI_MANIFEST, "config": DESCRIPTOR, "annotations": ANNOTATED}
+    http.routes[("GET", f"{BASE}/manifests/latest")] = FakeResponse(body=manifest, headers={"Docker-Content-Digest": TAG_DIGEST})
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+async def test_the_platform_manifest_annotation_wins_over_the_index(http):
+    routes = annotated_index_routes({VERSION_LABEL: "1"})
+    child = {"schemaVersion": 2, "mediaType": OCI_MANIFEST, "config": DESCRIPTOR, "annotations": ANNOTATED}
+    routes[("GET", f"{BASE}/manifests/{AMD64}")] = FakeResponse(body=child)
+    http.routes.update(routes)
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+async def test_no_annotated_version_without_annotations(http):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+
+    result = await RegistryAdapter().resolve_tag(IMAGE)
+
+    assert result["manifest"]["annotated_version"] is None
+
+
+async def test_a_digest_resolves_to_its_annotated_version(http):
+    routes = index_routes(OCI_INDEX, OCI_MANIFEST)
+    child = {"schemaVersion": 2, "mediaType": OCI_MANIFEST, "config": DESCRIPTOR, "annotations": ANNOTATED}
+    routes[("GET", f"{BASE}/manifests/{AMD64}")] = FakeResponse(body=child)
+    routes[("GET", f"{BASE}/manifests/{TAG_DIGEST}")] = routes.pop(("GET", f"{BASE}/manifests/latest"))
+    http.routes.update(routes)
+
+    result = await RegistryAdapter().resolve_digest(IMAGE, TAG_DIGEST)
+
+    assert result["digest"] == TAG_DIGEST
+    assert result["manifest"]["annotated_version"] == "1.2.3"
+
+
+TRANSIENT_STATUSES = [429, 503]
+
+
+@pytest.mark.parametrize("status", TRANSIENT_STATUSES)
+async def test_single_manifest_blob_rate_limit_is_transient(http, status):
+    http.routes.update(single_manifest_routes())
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = FakeResponse(status=status)
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("status", TRANSIENT_STATUSES)
+async def test_index_child_manifest_rate_limit_is_transient(http, status):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/manifests/{AMD64}")] = FakeResponse(status=status)
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("status", TRANSIENT_STATUSES)
+async def test_index_child_blob_rate_limit_is_transient(http, status):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = FakeResponse(status=status)
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+async def test_rate_limited_child_manifest_is_not_cached_without_labels(http):
+    """A 429 on the platform manifest must not leave an empty config in the cache: the next check
+    has to fetch the labels again, or the latest version stays unknown for the cache's lifetime."""
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    child_route = ("GET", f"{BASE}/manifests/{AMD64}")
+    child_manifest = http.routes[child_route]
+    http.routes[child_route] = FakeResponse(status=429)
+    adapter = RegistryAdapter()
+
+    with pytest.raises(TransientRegistryError):
+        await adapter.resolve_tag(IMAGE)
+
+    http.routes[child_route] = child_manifest
+    result = await adapter.resolve_tag(IMAGE)
+
+    assert result["manifest"]["config"] == CONFIG_BLOB
+
+
+NETWORK_FAILURES = [asyncio.TimeoutError(), aiohttp.ClientConnectionError("connection reset")]
+
+
+@pytest.mark.parametrize("failure", NETWORK_FAILURES, ids=["timeout", "connection"])
+async def test_single_manifest_blob_network_failure_is_transient(http, failure):
+    http.routes.update(single_manifest_routes())
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = failure
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("failure", NETWORK_FAILURES, ids=["timeout", "connection"])
+async def test_index_child_manifest_network_failure_is_transient(http, failure):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/manifests/{AMD64}")] = failure
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("annotations", [
+    ["not", "a", "mapping"],
+    {VERSION_LABEL: 123},
+    {VERSION_LABEL: {"nested": "1.0"}},
+])
+def test_a_malformed_annotation_is_ignored(annotations):
+    assert annotated_version(annotations, {VERSION_LABEL: "1.2.3"}) == "1.2.3"
+
+
+async def test_a_truncated_body_is_transient(http):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = aiohttp.ClientPayloadError("connection closed mid-body")
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+async def test_a_digest_found_in_one_registry_is_not_reused_for_another(http):
+    other = "https://other.example.com/v2/org/app"
+    child = {"schemaVersion": 2, "mediaType": DOCKER_MANIFEST, "config": DESCRIPTOR}
+    http.routes.update({
+        ("GET", f"{BASE}/manifests/{AMD64}"): FakeResponse(body=child, headers={"Docker-Content-Digest": AMD64}),
+        ("GET", f"{BASE}/blobs/{CONFIG}"): FakeResponse(body=CONFIG_BLOB, content_type=OCTET_STREAM),
+        ("HEAD", f"{other}/manifests/latest"): FakeResponse(),
+        ("GET", f"{other}/manifests/{AMD64}"): FakeResponse(status=404),
+    })
+    adapter = RegistryAdapter()
+
+    assert await adapter.resolve_digest("registry.example.com/org/app:latest", AMD64)
+    assert await adapter.resolve_digest("other.example.com/org/app:latest", AMD64) is None

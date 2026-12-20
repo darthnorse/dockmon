@@ -86,7 +86,10 @@ type ExtractedConfig struct {
 	NetworkingConfig *network.NetworkingConfig
 	PrimaryAttach    PrimaryAttach
 	AdditionalNets   map[string]*network.EndpointSettings
-	ContainerName    string
+	// ModeNetwork is the attached network NetworkMode names, by its key in inspect ("bridge" for
+	// the default bridge), or "" when NetworkMode names no attached network.
+	ModeNetwork   string
+	ContainerName string
 	// MacAddress is the MAC configured on the old container, nil when Docker assigned it.
 	MacAddress network.HardwareAddr
 }

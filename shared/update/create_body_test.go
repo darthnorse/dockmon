@@ -195,13 +195,46 @@ func assertNoAddressFields(t *testing.T, endpoint any) {
 	}
 }
 
-func TestCreateBody_NoStaticIPSendsNoEndpoint(t *testing.T) {
+// sentEndpoint returns the endpoint DockMon sent for a network: in the create request from API
+// 1.44, as compose does, and by a connect after create below it.
+func sentEndpoint(t *testing.T, d *fakeDaemon, api, name string) any {
+	t.Helper()
+	path := []string{"NetworkingConfig", "EndpointsConfig", name}
+	if versions.LessThan(api, "1.44") {
+		if _, ok := jsonField(t, d.createBody, path...); ok {
+			t.Errorf("API %s: %s sent at create", api, name)
+		}
+		endpoint, ok := jsonField(t, d.connects[name], "EndpointConfig")
+		if !ok {
+			t.Fatalf("API %s: network %s was not connected", api, name)
+		}
+		return endpoint
+	}
+	endpoint, ok := jsonField(t, d.createBody, path...)
+	if !ok {
+		t.Fatalf("API %s: network %s not sent at create", api, name)
+	}
+	if _, connected := d.connects[name]; connected {
+		t.Errorf("API %s: %s connected after create too", api, name)
+	}
+	return endpoint
+}
+
+func TestCreateBody_NoStaticIPSendsAddresslessEndpoint(t *testing.T) {
 	for _, api := range createBodyAPIVersions {
 		t.Run(api, func(t *testing.T) {
 			d := runUpdateAgainstFake(t, api, inspectJSON("lan", `{}`,
 				`{"lan":{"IPAMConfig":null,"Aliases":["0123456789ab"],"NetworkID":"n1","IPAddress":"172.30.0.2","IPPrefixLen":24,"Gateway":"172.30.0.1","MacAddress":"02:42:ac:1e:00:02"}}`))
 
-			assertJSONFieldAbsent(t, d.createBody, "NetworkingConfig")
+			if versions.LessThan(api, "1.44") {
+				assertJSONFieldAbsent(t, d.createBody, "NetworkingConfig")
+			} else {
+				lan, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "lan")
+				if !ok {
+					t.Fatal("NetworkMode endpoint lan not sent at create")
+				}
+				assertNoAddressFields(t, lan)
+			}
 			assertJSONField(t, d.createBody, "lan", "HostConfig", "NetworkMode")
 			if len(d.connects) != 0 {
 				t.Errorf("want no network connects, got %v", d.connects)
@@ -223,11 +256,7 @@ func TestCreateBody_EndpointWithoutStaticIPCarriesNoAddresses(t *testing.T) {
 				t.Fatal("primary endpoint lan not sent at create")
 			}
 			assertNoAddressFields(t, lan)
-			other, ok := jsonField(t, d.connects["other"], "EndpointConfig")
-			if !ok {
-				t.Fatal("network other was not connected")
-			}
-			assertNoAddressFields(t, other)
+			assertNoAddressFields(t, sentEndpoint(t, d, api, "other"))
 		})
 	}
 }
@@ -247,10 +276,7 @@ func TestCreateBody_StaticIPv4AndIPv6RoundTrip(t *testing.T) {
 			assertJSONField(t, lan, "fd00:30::10", "IPAMConfig", "IPv6Address")
 			assertJSONField(t, lan, "", "IPAddress")
 
-			backend, ok := jsonField(t, d.connects["backend"], "EndpointConfig")
-			if !ok {
-				t.Fatal("network backend was not connected")
-			}
+			backend := sentEndpoint(t, d, api, "backend")
 			assertJSONField(t, backend, "172.31.0.20", "IPAMConfig", "IPv4Address")
 			assertJSONField(t, backend, "fd00:31::20", "IPAMConfig", "IPv6Address")
 		})
@@ -390,5 +416,51 @@ func TestUpdate_EngineBelowMinimumAPIFailsBeforeAnyChange(t *testing.T) {
 		if !strings.HasSuffix(r, "/_ping") {
 			t.Errorf("request after a failed negotiation: %s", r)
 		}
+	}
+}
+
+func TestCreateBody_SecondaryNetworkMAC(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSON("backend", `{}`,
+				`{"backend":{"IPAMConfig":null,"NetworkID":"n1","IPAddress":"172.20.0.4","MacAddress":"ce:71:9f:48:36:9e"},`+
+					`"macvlan":{"IPAMConfig":{"IPv4Address":"192.168.1.99"},"NetworkID":"n2","IPAddress":"192.168.1.99","MacAddress":"`+secondaryMAC+`"}}`))
+
+			macvlan := sentEndpoint(t, d, api, "macvlan")
+			assertJSONField(t, macvlan, "192.168.1.99", "IPAMConfig", "IPv4Address")
+			if versions.LessThan(api, "1.44") {
+				assertJSONField(t, macvlan, "", "MacAddress")
+				return
+			}
+			assertJSONField(t, macvlan, secondaryMAC, "MacAddress")
+			backend, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "backend")
+			if !ok {
+				t.Fatal("NetworkMode endpoint backend not sent at create")
+			}
+			assertJSONField(t, backend, "", "MacAddress")
+		})
+	}
+}
+
+// On the default bridge the bridge endpoint goes with the custom ones, or create would replace it.
+func TestCreateBody_DefaultBridgeSendsBridgeEndpointWithCustomNetworks(t *testing.T) {
+	for _, api := range createBodyAPIVersions {
+		t.Run(api, func(t *testing.T) {
+			d := runUpdateAgainstFake(t, api, inspectJSONWithMAC("bridge", `{}`,
+				`{"bridge":{"NetworkID":"b1","IPAddress":"172.17.0.2","MacAddress":"`+configuredMAC+`"},`+
+					`"lan":{"IPAMConfig":{"IPv4Address":"172.30.0.10"},"NetworkID":"n1","IPAddress":"172.30.0.10","MacAddress":"`+secondaryMAC+`"}}`, configuredMAC))
+
+			lan := sentEndpoint(t, d, api, "lan")
+			assertJSONField(t, lan, "172.30.0.10", "IPAMConfig", "IPv4Address")
+			if versions.LessThan(api, "1.44") {
+				return
+			}
+			assertJSONField(t, lan, secondaryMAC, "MacAddress")
+			bridge, ok := jsonField(t, d.createBody, "NetworkingConfig", "EndpointsConfig", "bridge")
+			if !ok {
+				t.Fatal("bridge endpoint not sent at create")
+			}
+			assertJSONField(t, bridge, configuredMAC, "MacAddress")
+		})
 	}
 }

@@ -116,6 +116,11 @@ func (u *Updater) Update(ctx context.Context, req UpdateRequest) *UpdateResult {
 	if err != nil {
 		return u.failResult(containerID, err)
 	}
+	if u.options.SupportsNetworkingConfig && !u.options.IsPodman && extractedConfig.ModeNetwork != "" {
+		extractedConfig.sendAllAtCreate()
+	} else {
+		extractedConfig.dropEndpointMACs()
+	}
 
 	// Step 6: Create backup (stop + rename)
 	u.sendProgress(StageBackup, "Stopping container and creating backup")

@@ -76,7 +76,7 @@ func TestNetworkModeNetwork(t *testing.T) {
 func TestExtractNetworkConfig_NetworkModeByIDPicksThatNetwork(t *testing.T) {
 	// Map iteration order is random; repeat so a lucky fallback pick cannot pass.
 	for i := 0; i < 50; i++ {
-		primary, additional, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID), false)
+		primary, additional, _, _ := extractNetworkConfig(quietLogger(), twoStaticNetworksInspect(lanNetworkID), false)
 		if primary == nil || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want lan", i, primary)
 		}
@@ -177,7 +177,7 @@ func TestExtractNetworkConfig_OnDefaultBridge(t *testing.T) {
 func assertNetworkSplit(t *testing.T, inspect func() *container.InspectResponse, isPodman bool, wantPrimary string, wantAttach PrimaryAttach, wantExtra []string) {
 	t.Helper()
 	for i := 0; i < 50; i++ {
-		primary, additional, attach := extractNetworkConfig(quietLogger(), inspect(), isPodman)
+		primary, additional, attach, _ := extractNetworkConfig(quietLogger(), inspect(), isPodman)
 		var gotPrimary string
 		if primary != nil {
 			if len(primary.EndpointsConfig) != 1 {
@@ -290,7 +290,7 @@ func shortIDDuplicateInspect() *container.InspectResponse {
 
 func TestExtractNetworkConfig_DuplicateEntriesForOneNetworkCollapse(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		primary, additional, attach := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect(), false)
+		primary, additional, attach, _ := extractNetworkConfig(quietLogger(), shortIDDuplicateInspect(), false)
 		if primary == nil || len(primary.EndpointsConfig) != 1 || primary.EndpointsConfig["lan"] == nil {
 			t.Fatalf("iteration %d: primary = %+v, want only lan", i, primary)
 		}

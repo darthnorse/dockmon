@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -81,7 +82,7 @@ func ExtractConfig(
 	// overrides that shadow the new image's ENV directives.
 	newConfig.Env = ExtractUserEnv(log, newConfig.Env, oldImageEnv)
 
-	primaryNetConfig, additionalNetworks, primaryAttach := extractNetworkConfig(log, inspect, isPodman)
+	primaryNetConfig, additionalNetworks, primaryAttach, modeNetwork := extractNetworkConfig(log, inspect, isPodman)
 
 	containerName := strings.TrimPrefix(inspect.Name, "/")
 
@@ -91,6 +92,7 @@ func ExtractConfig(
 		NetworkingConfig: primaryNetConfig,
 		PrimaryAttach:    primaryAttach,
 		AdditionalNets:   additionalNetworks,
+		ModeNetwork:      modeNetwork,
 		ContainerName:    containerName,
 		MacAddress:       mac,
 	}, nil
@@ -228,10 +230,10 @@ func extractNetworkConfig(
 	log *logrus.Logger,
 	inspect *container.InspectResponse,
 	isPodman bool,
-) (*network.NetworkingConfig, map[string]*network.EndpointSettings, PrimaryAttach) {
+) (*network.NetworkingConfig, map[string]*network.EndpointSettings, PrimaryAttach, string) {
 
 	if inspect.NetworkSettings == nil || inspect.NetworkSettings.Networks == nil {
-		return nil, nil, PrimaryAttachByAPI
+		return nil, nil, PrimaryAttachByAPI, ""
 	}
 
 	networks := inspect.NetworkSettings.Networks
@@ -239,7 +241,7 @@ func extractNetworkConfig(
 
 	// Handle special network modes - no network config needed
 	if strings.HasPrefix(networkMode, "container:") || networkMode == "host" || networkMode == "none" {
-		return nil, nil, PrimaryAttachByAPI
+		return nil, nil, PrimaryAttachByAPI, ""
 	}
 
 	// Filter to custom networks only (exclude bridge, host, none)
@@ -253,23 +255,32 @@ func extractNetworkConfig(
 	aliasOf := dropNetworkIDAliases(customNetworks)
 
 	if len(customNetworks) == 0 {
-		return nil, nil, PrimaryAttachByAPI
+		return nil, nil, PrimaryAttachByAPI, ""
 	}
 
+	modeNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
 	endpoints := make(map[string]*network.EndpointSettings, len(customNetworks))
 	for name, data := range customNetworks {
-		endpoints[name] = buildEndpointConfig(data)
+		endpoint := buildEndpointConfig(data)
+		if name != modeNetwork {
+			endpoint.MacAddress = keptEndpointMAC(data)
+		}
+		endpoints[name] = endpoint
 	}
 
 	attach := PrimaryAttachByAPI
-	primaryNetwork := networkModeNetwork(networkMode, customNetworks, aliasOf)
+	primaryNetwork := modeNetwork
 	if primaryNetwork != "" {
 		attach = PrimaryAttachAtCreate
 	} else {
+		onBridge := onDefaultBridge(networkMode, networks["bridge"])
+		if onBridge {
+			modeNetwork = "bridge"
+		}
 		// A plain fallback is never sent at create: on undetected Podman it could replace the
 		// default network, and a mismatched endpoint can fail create for a container with a MAC.
 		primaryNetwork = firstWithStaticConfig(endpoints)
-		if !isPodman && onDefaultBridge(networkMode, networks["bridge"]) {
+		if !isPodman && onBridge {
 			attach = PrimaryAttachAfterCreate
 		}
 	}
@@ -299,9 +310,9 @@ func extractNetworkConfig(
 	}
 
 	if primaryNetConfig == nil {
-		return nil, additionalNetworks, PrimaryAttachByAPI
+		return nil, additionalNetworks, PrimaryAttachByAPI, modeNetwork
 	}
-	return primaryNetConfig, additionalNetworks, attach
+	return primaryNetConfig, additionalNetworks, attach, modeNetwork
 }
 
 // createNetworkingConfig returns the endpoints to send at create. A configured MAC goes on the
@@ -324,11 +335,8 @@ func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPI
 		maps.Copy(endpoints, sent.EndpointsConfig)
 	}
 	target := mode
-	if ec.PrimaryAttach == PrimaryAttachAtCreate && sent != nil {
-		// Its single endpoint is the NetworkMode network, keyed by name while mode may hold the ID.
-		for name := range sent.EndpointsConfig {
-			target = name
-		}
+	if ec.ModeNetwork != "" {
+		target = ec.ModeNetwork
 	}
 	endpoint := network.EndpointSettings{}
 	if existing := endpoints[target]; existing != nil {
@@ -337,6 +345,51 @@ func createNetworkingConfig(ec *ExtractedConfig, primaryAtCreate bool, clientAPI
 	endpoint.MacAddress = mac
 	endpoints[target] = &endpoint
 	return &network.NetworkingConfig{EndpointsConfig: endpoints}
+}
+
+// keptEndpointMAC returns the MAC to keep on an endpoint other than NetworkMode's. Inspect does not
+// say whether such a MAC was configured, so a daemon-assigned one is kept too, except the one
+// Docker 25 and older derive from the IPv4 address: pinned, it would clash with the next holder of that IP.
+func keptEndpointMAC(data *network.EndpointSettings) network.HardwareAddr {
+	if len(data.MacAddress) == 0 {
+		return nil
+	}
+	if data.IPAddress.Is4() {
+		ip := data.IPAddress.As4()
+		if bytes.Equal(data.MacAddress, []byte{0x02, 0x42, ip[0], ip[1], ip[2], ip[3]}) {
+			return nil
+		}
+	}
+	return slices.Clone(data.MacAddress)
+}
+
+// sendAllAtCreate puts every endpoint, NetworkMode's included, in the create request, as compose
+// does on API >= 1.44: the daemon applies an endpoint MAC at create but ignores it on connect.
+func (ec *ExtractedConfig) sendAllAtCreate() {
+	endpoints := make(map[string]*network.EndpointSettings, len(ec.AdditionalNets)+2)
+	if ec.NetworkingConfig != nil {
+		maps.Copy(endpoints, ec.NetworkingConfig.EndpointsConfig)
+	}
+	maps.Copy(endpoints, ec.AdditionalNets)
+	if endpoints[ec.ModeNetwork] == nil {
+		endpoints[ec.ModeNetwork] = &network.EndpointSettings{}
+	}
+	ec.NetworkingConfig = &network.NetworkingConfig{EndpointsConfig: endpoints}
+	ec.AdditionalNets = nil
+	ec.PrimaryAttach = PrimaryAttachAtCreate
+}
+
+// dropEndpointMACs clears the MACs kept on endpoints for an update that connects them after
+// create, where the daemon would ignore them. The top-level MacAddress stays for the legacy create.
+func (ec *ExtractedConfig) dropEndpointMACs() {
+	if ec.NetworkingConfig != nil {
+		for _, endpoint := range ec.NetworkingConfig.EndpointsConfig {
+			endpoint.MacAddress = nil
+		}
+	}
+	for _, endpoint := range ec.AdditionalNets {
+		endpoint.MacAddress = nil
+	}
 }
 
 // onDefaultBridge reports whether NetworkMode is the default bridge and the container is still

@@ -35,6 +35,7 @@ SOURCES = "tests/unit/updates/test_update_digest_sources.py::"
 EVENTS = "tests/unit/updates/test_update_events.py::"
 CONFIG = "tests/unit/updates/test_registry_config_fetch.py::"
 TAGS = "tests/unit/updates/test_registry_tag_logic.py::"
+VERSIONS = "tests/unit/updates/test_version_comparison.py::"
 STORAGE = "tests/unit/updates/test_update_storage_and_loop.py::"
 UNVERIFIED = "tests/unit/updates/test_unverified_image.py::"
 AUTO = "tests/unit/updates/test_auto_update_ordering.py::"
@@ -84,11 +85,10 @@ MUTANTS = [
       (DECISION + "test_fresh_image_without_local_record_reports_no_update",)),
     M("M4", CHECKER, 'current_digest = current_result["digest"]', "current_digest = None",
       (DECISION + "test_fallback_uses_registry_digest_of_current_tag",)),
-    M("M5", CHECKER, "if current_ver and latest_ver and self._is_downgrade(current_ver, latest_ver):", "if False:",
-      (DECISION + "test_older_latest_label_suppresses_update",
-       DECISION + "test_frozen_floating_tag_suppresses_update")),
+    M("M5", CHECKER, "if self._is_downgrade(current_ver, latest_ver):", "if False:",
+      (DECISION + "test_older_latest_label_suppresses_update",)),
     M("M5b", CHECKER, "return latest_ver < current_ver", "return latest_ver <= current_ver",
-      (DECISION + "test_same_label_new_digest_is_still_an_update",)),
+      (VERSIONS + "TestIsDowngrade::test_same_version_is_not_downgrade",)),
     M("M6", CHECKER, "current_version = self._extract_version_from_tag(image)", "current_version = None",
       (DECISION + "test_versions_fall_back_to_tags",)),
     M("M7", CHECKER, "latest_version = registry_version or self._extract_version_from_tag(floating_tag)", "latest_version = registry_version",
@@ -245,9 +245,11 @@ MUTANTS = [
       (UNVERIFIED + "test_local_image_matching_its_own_tag_is_trusted",)),
     M("U10", CHECKER, 'proof_id = container.get("image_id")', "proof_id = None",
       (UNVERIFIED + "test_agent_image_matching_its_own_tag_is_trusted",)),
-    M("U11", CHECKER, '"image_id": container.image_id, ', "",
+    M("U11", CHECKER, 'CHECKER_ONLY_FIELDS = ("image_id", "image_platform", "image_created")',
+      'CHECKER_ONLY_FIELDS = ("image_platform", "image_created")',
       (STORAGE + "test_agent_image_id_reaches_the_check_through_the_sweep",)),
-    M("P1", CHECKER, ', "image_platform": container.image_platform}', "}",
+    M("P1", CHECKER, 'CHECKER_ONLY_FIELDS = ("image_id", "image_platform", "image_created")',
+      'CHECKER_ONLY_FIELDS = ("image_id", "image_created")',
       (DISCOVERY_TESTS + "test_checker_sweep_sees_the_image_id",
        DISCOVERY_TESTS + "test_checker_single_lookup_sees_the_image_id")),
     M("P2", CHECKER, 'platform = container.get("image_platform") or self._agent_platform(',
@@ -308,7 +310,7 @@ MUTANTS = [
        CONFIG + "test_credentials_stay_on_any_other_registry")),
     M("M31", IMAGE_REF, " or segment.lower() != segment", "",
       (TAGS + "test_parse_image_ref",)),
-    M("M29", CHECKER, 'elif "/" in tag:\n            return None', 'elif "/" in tag:\n            tag = tag.rsplit(":", 1)[-1]',
+    M("M29", CHECKER, 'elif "/" in ref:\n        return None', 'elif "/" in ref:\n        ref = ref.rsplit(":", 1)[-1]',
       (DECISION + "test_registry_port_is_not_read_as_a_version",)),
     M("M30", ADAPTER, 'if _is_docker_hub(registry) and "/" not in repository:', 'if registry == "docker.io" and "/" not in repository:',
       (TAGS + "test_parse_image_ref",)),

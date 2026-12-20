@@ -10,7 +10,8 @@ from docker.errors import ImageNotFound
 
 from database import Agent, ContainerUpdate
 from updates.registry_adapter import RegistryAdapter
-from updates.update_checker import CHECKER_ONLY_FIELDS, UpdateChecker
+from models.docker_models import Container
+from updates.update_checker import UpdateChecker
 
 HOST_ID = "7be442c9-24bc-4047-b33a-41bbf51ea2f9"
 CONTAINER_ID = "abc123def456"
@@ -213,14 +214,18 @@ def container_dict(image="app:stable", **overrides):
     return container
 
 
+# Read from the model, not the checker's own list, so a field the checker forgets to restore is caught
+MODEL_EXCLUDED_FIELDS = frozenset(name for name, field in Container.model_fields.items() if field.exclude)
+
+
 def monitored_container(container):
-    """What monitor.get_containers() yields: id fields, and a .dict() that omits the excluded checker fields."""
+    """What monitor.get_containers() yields: id fields, and a .dict() that omits the model's excluded fields."""
     return SimpleNamespace(
         host_id=container["host_id"],
         id=container["id"],
         short_id=container["id"][:12],
-        **{name: container.get(name) for name in CHECKER_ONLY_FIELDS},
-        dict=lambda: {key: value for key, value in container.items() if key not in CHECKER_ONLY_FIELDS},
+        **{name: container.get(name) for name in MODEL_EXCLUDED_FIELDS},
+        dict=lambda: {key: value for key, value in container.items() if key not in MODEL_EXCLUDED_FIELDS},
     )
 
 

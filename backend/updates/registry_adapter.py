@@ -66,6 +66,10 @@ def annotated_version(*annotation_sets: Optional[Dict]) -> Optional[str]:
     return None
 
 
+# Not aiohttp.ClientError: a mislabelled body (ContentTypeError) would never succeed on a retry
+TRANSIENT_NETWORK_ERRORS = (asyncio.TimeoutError, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError)
+
+
 def _raise_if_transient(status: int, url: str) -> None:
     """Raise TransientRegistryError for a status that means "try again later": rate limit or server error."""
     if status == 429:
@@ -226,7 +230,7 @@ class RegistryAdapter:
         except Exception as e:
             logger.error(f"Failed to resolve {image_digest} of {image_ref}: {e}")
             return None
-        return await self._resolve(f"{repository}@{image_digest}", registry, repository, image_digest, platform, auth)
+        return await self._resolve(f"{registry}/{repository}@{image_digest}", registry, repository, image_digest, platform, auth)
 
     async def _resolve(
         self,
@@ -877,7 +881,7 @@ class RegistryAdapter:
 
         except TransientRegistryError:
             raise
-        except (asyncio.TimeoutError, aiohttp.ClientConnectionError) as e:
+        except TRANSIENT_NETWORK_ERRORS as e:
             logger.warning(f"Timeout or connection error fetching config blob for {repository}: {e}")
             raise TransientRegistryError(f"network/timeout: {blob_url}") from e
         except Exception as e:
@@ -966,7 +970,7 @@ class RegistryAdapter:
 
         except TransientRegistryError:
             raise
-        except (asyncio.TimeoutError, aiohttp.ClientConnectionError) as e:
+        except TRANSIENT_NETWORK_ERRORS as e:
             logger.warning(f"Timeout or connection error fetching platform-specific config for {repository}: {e}")
             raise TransientRegistryError(f"network/timeout: {manifest_url}") from e
         except Exception as e:

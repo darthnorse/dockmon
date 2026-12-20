@@ -542,3 +542,26 @@ async def test_index_child_manifest_network_failure_is_transient(http, failure):
 ])
 def test_a_malformed_annotation_is_ignored(annotations):
     assert annotated_version(annotations, {VERSION_LABEL: "1.2.3"}) == "1.2.3"
+
+
+async def test_a_truncated_body_is_transient(http):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = aiohttp.ClientPayloadError("connection closed mid-body")
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+async def test_a_digest_found_in_one_registry_is_not_reused_for_another(http):
+    other = "https://other.example.com/v2/org/app"
+    child = {"schemaVersion": 2, "mediaType": DOCKER_MANIFEST, "config": DESCRIPTOR}
+    http.routes.update({
+        ("GET", f"{BASE}/manifests/{AMD64}"): FakeResponse(body=child, headers={"Docker-Content-Digest": AMD64}),
+        ("GET", f"{BASE}/blobs/{CONFIG}"): FakeResponse(body=CONFIG_BLOB, content_type=OCTET_STREAM),
+        ("HEAD", f"{other}/manifests/latest"): FakeResponse(),
+        ("GET", f"{other}/manifests/{AMD64}"): FakeResponse(status=404),
+    })
+    adapter = RegistryAdapter()
+
+    assert await adapter.resolve_digest("registry.example.com/org/app:latest", AMD64)
+    assert await adapter.resolve_digest("other.example.com/org/app:latest", AMD64) is None

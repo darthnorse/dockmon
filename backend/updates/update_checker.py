@@ -427,14 +427,13 @@ class UpdateChecker:
 
             # Parse cached manifest for labels and platform digest fallback
             latest_manifest = {}
-            latest_manifest_labels = {}
             if cached_result.get("manifest_json"):
                 try:
                     parsed_manifest = json.loads(cached_result["manifest_json"])
-                    latest_manifest_labels = self._manifest_labels(parsed_manifest)
+                except ValueError:
+                    parsed_manifest = None
+                if isinstance(parsed_manifest, dict) and isinstance(parsed_manifest.get("config", {}), dict):
                     latest_manifest = parsed_manifest
-                except (ValueError, AttributeError):
-                    pass
         else:
             # Cache miss - call registry
             try:
@@ -454,9 +453,6 @@ class UpdateChecker:
             registry_url = latest_result["registry"]
             latest_manifest = latest_result.get("manifest", {})
 
-            # Extract manifest labels
-            latest_manifest_labels = self._manifest_labels(latest_manifest)
-
             # Store in cache for future lookups
             try:
                 ttl_seconds = self._compute_cache_ttl_seconds(floating_tag)
@@ -471,6 +467,8 @@ class UpdateChecker:
                 logger.debug(f"Cached {floating_tag} with TTL {ttl_seconds}s")
             except Exception as e:
                 logger.warning(f"Failed to cache image digest: {e}")
+
+        latest_manifest_labels = self._manifest_labels(latest_manifest)
 
         # Compare digests - Issue #105: check if latest_digest is in ANY local RepoDigest
         # This handles the case where the same image ID has multiple manifest digests
@@ -532,11 +530,9 @@ class UpdateChecker:
         elif annotated:
             # Compare like with like: the running image's own annotation, never a possibly inherited label.
             # A stale check knows only the image ID, which names no manifest in the registry.
-            if stale:
-                running_manifest = None
-            elif not running_manifest_fetched:
+            if not stale and not running_manifest_fetched:
                 running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
-            current_version = (running_manifest or {}).get("annotated_version")
+            current_version = None if stale else (running_manifest or {}).get("annotated_version")
 
         # Fall back to the image tag when no version was published
         latest_version = registry_version or self._extract_version_from_tag(floating_tag)

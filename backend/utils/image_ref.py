@@ -94,11 +94,6 @@ def extract_image_repository(image_ref: Optional[str]) -> str:
         if is_registry_host(head):
             ref = rest
 
-    # Drop the tag. The tag separator is a ':' in the final path segment; a ':'
-    # before the last '/' belongs to a registry port, not a tag.
-    last_slash = ref.rfind("/")
-    last_colon = ref.rfind(":")
-    if last_colon > last_slash:
-        ref = ref[:last_colon]
+    ref = without_tag(ref)
 
     return ref

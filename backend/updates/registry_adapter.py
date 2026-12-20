@@ -252,14 +252,12 @@ class RegistryAdapter:
             # Get auth token if needed
             token = await self._get_auth_token(registry, repository, auth)
 
-            # Fetch manifest
             manifest_url = self._get_manifest_url(registry, repository, reference)
             digest, manifest = await self._fetch_manifest(
                 manifest_url, token, platform
             )
 
             if digest and manifest:
-                # Fetch config blob to get Labels (for OCI version extraction)
                 config_data, config_digest, image_annotations = await self._fetch_config_blob(
                     registry, repository, manifest, token, platform
                 )

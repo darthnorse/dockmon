@@ -425,7 +425,6 @@ class UpdateChecker:
             latest_digest = cached_result["digest"]
             registry_url = cached_result["registry_url"]
 
-            # Parse cached manifest for labels and platform digest fallback
             latest_manifest = {}
             if cached_result.get("manifest_json"):
                 try:
@@ -534,7 +533,6 @@ class UpdateChecker:
                 running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
             current_version = None if stale else (running_manifest or {}).get("annotated_version")
 
-        # Fall back to the image tag when no version was published
         latest_version = registry_version or self._extract_version_from_tag(floating_tag)
         if not current_version:
             current_version = self._extract_version_from_tag(image)

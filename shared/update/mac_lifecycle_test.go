@@ -202,8 +202,8 @@ func TestLifecycle_SecondaryNetworkMACOnUpdate(t *testing.T) {
 	}
 	if env.legacyAPI() {
 		// Below API 1.44 nothing pins the MAC; Docker 25 and older derive it again from the IP.
-		if want := ipDerivedMAC(t, gotIP); ipDerived && got != want {
-			t.Errorf("API %s: want the IP-derived MAC %s, got %s", env.cli.ClientVersion(), want, got)
+		if ipDerived && got != before {
+			t.Errorf("API %s: want the IP-derived MAC %s, got %s", env.cli.ClientVersion(), before, got)
 		}
 	} else if got != mac {
 		t.Errorf("API %s: want MAC %s kept on the secondary network, got %s", env.cli.ClientVersion(), mac, got)

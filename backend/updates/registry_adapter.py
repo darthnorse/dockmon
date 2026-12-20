@@ -60,16 +60,19 @@ OCI_VERSION_KEY = "org.opencontainers.image.version"
 def annotated_version(*annotation_sets: Optional[Dict]) -> Optional[str]:
     """The first OCI version annotation in the given sets, most specific first; None if there is none."""
     for annotations in annotation_sets:
-        if annotations and annotations.get(OCI_VERSION_KEY):
-            return annotations[OCI_VERSION_KEY]
+        version = annotations.get(OCI_VERSION_KEY) if isinstance(annotations, dict) else None
+        if isinstance(version, str) and version:
+            return version
     return None
 
 
 def _raise_if_transient(status: int, url: str) -> None:
     """Raise TransientRegistryError for a status that means "try again later": rate limit or server error."""
     if status == 429:
+        logger.warning(f"Rate limited by registry: {url}")
         raise TransientRegistryError(f"rate limited (429): {url}")
     if status >= 500:
+        logger.warning(f"Registry server error {status} for {url}")
         raise TransientRegistryError(f"server error {status}: {url}")
 
 
@@ -798,13 +801,8 @@ class RegistryAdapter:
 
                         return digest, manifest
 
-                    elif response.status == 429:
-                        logger.warning(f"Rate limited by registry: {manifest_url}")
-                        raise TransientRegistryError(f"rate limited (429): {manifest_url}")
-                    elif response.status >= 500:
-                        logger.warning(f"Registry server error {response.status} for {manifest_url}")
-                        raise TransientRegistryError(f"server error {response.status}: {manifest_url}")
-                    elif response.status == 401:
+                    _raise_if_transient(response.status, manifest_url)
+                    if response.status == 401:
                         logger.error(f"Authentication failed for {manifest_url}")
                     elif response.status == 404:
                         logger.error(f"Image not found: {manifest_url}")
@@ -879,9 +877,9 @@ class RegistryAdapter:
 
         except TransientRegistryError:
             raise
-        except asyncio.TimeoutError:
-            logger.warning(f"Timeout fetching config blob for {repository}")
-            return None, config_digest, None
+        except (asyncio.TimeoutError, aiohttp.ClientConnectionError) as e:
+            logger.warning(f"Timeout or connection error fetching config blob for {repository}: {e}")
+            raise TransientRegistryError(f"network/timeout: {blob_url}") from e
         except Exception as e:
             logger.warning(f"Error fetching config blob: {e}")
             return None, config_digest, None
@@ -968,9 +966,9 @@ class RegistryAdapter:
 
         except TransientRegistryError:
             raise
-        except asyncio.TimeoutError:
-            logger.warning(f"Timeout fetching platform-specific config for {repository}")
-            return None, config_digest, annotations
+        except (asyncio.TimeoutError, aiohttp.ClientConnectionError) as e:
+            logger.warning(f"Timeout or connection error fetching platform-specific config for {repository}: {e}")
+            raise TransientRegistryError(f"network/timeout: {manifest_url}") from e
         except Exception as e:
             logger.warning(f"Error fetching platform-specific config: {e}")
             return None, config_digest, annotations

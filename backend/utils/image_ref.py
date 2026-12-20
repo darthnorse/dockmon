@@ -52,6 +52,12 @@ def has_tag(image_ref: str) -> bool:
     return image_ref.rfind(":") > image_ref.rfind("/")
 
 
+def without_tag(image_ref: str) -> str:
+    """The registry and repository a reference names, without its tag or digest."""
+    ref = image_ref.split("@", 1)[0]
+    return ref.rsplit(":", 1)[0] if has_tag(ref) else ref
+
+
 def with_implicit_latest(image_ref: str) -> str:
     return image_ref if has_tag(image_ref) else f"{image_ref}:latest"
 

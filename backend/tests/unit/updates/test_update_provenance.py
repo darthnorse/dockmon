@@ -332,3 +332,15 @@ async def test_evidence_written_with_a_tag_still_counts_for_the_untagged_name():
     result = await check(make_checker(routes, client=client, record=stored()), image="app")
 
     assert result["update_available"] is True
+
+
+async def test_a_stale_image_id_is_never_looked_up_as_a_manifest():
+    # The image ID is a config digest: asking the registry for it as a manifest always 404s
+    client = FakeClient(image_id=STALE_IMAGE_ID, repo_digests=())
+    registry = moved_registry()
+    registry[IMAGE]["manifest"]["annotated_version"] = "2.0.0"
+
+    result = await check(make_checker(registry, client=client, record=stored()))
+
+    assert result["update_available"] is True
+    assert result["current_version"] is None

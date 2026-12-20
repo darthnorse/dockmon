@@ -22,6 +22,9 @@ from checker_fakes import (
     make_checker,
     monitored_container,
     registry_result,
+    repo_digests,
+    route_cache,
+    run_check,
     update_record,
 )
 from updates.update_checker import CACHE_TTL_MISSING_DIGEST, UpdateChecker
@@ -29,19 +32,9 @@ from updates.update_checker import CACHE_TTL_MISSING_DIGEST, UpdateChecker
 pytestmark = pytest.mark.usefixtures("changelog_stub", "credentials_stub")
 
 
-async def run_check(checker, container, **kwargs):
-    result = await checker._check_container_update(container, **kwargs)
-    assert checker.registry.unexpected == []
-    return result
-
-
 def assert_subset(result, **expected):
     assert result is not None
     assert {key: result.get(key) for key in expected} == expected
-
-
-def repo_digests(*digests, repo="app"):
-    return [f"{repo}@{value}" for value in digests]
 
 
 def version_labels(version):
@@ -543,10 +536,6 @@ async def test_the_agents_arch_is_a_known_platform_for_the_other_platforms_check
     assert_subset(result, update_available=False)
 
 
-def route_cache(checker, entries):
-    checker.db.get_cached_image_digest.side_effect = lambda key: entries.get(key)
-
-
 async def test_a_running_digest_missing_from_the_registry_is_cached_as_missing():
     client = FakeClient(repo_digests=repo_digests(CURRENT))
     checker = make_checker({
@@ -557,7 +546,7 @@ async def test_a_running_digest_missing_from_the_registry_is_cached_as_missing()
     await run_check(checker, container_dict())
 
     stored = {call.kwargs["cache_key"]: call.kwargs for call in checker.db.cache_image_digest.call_args_list}
-    missing = stored[f"{CURRENT}:linux/amd64"]
+    missing = stored[f"app@{CURRENT}:linux/amd64"]
     assert json.loads(missing["manifest_json"]) is None
     assert missing["ttl_seconds"] == CACHE_TTL_MISSING_DIGEST
 
@@ -565,7 +554,7 @@ async def test_a_running_digest_missing_from_the_registry_is_cached_as_missing()
 async def test_a_cached_missing_running_digest_is_not_fetched_again():
     client = FakeClient(repo_digests=repo_digests(CURRENT))
     checker = make_checker({"app:stable": registry_result(LATEST, manifest=index_manifest())}, client=client)
-    route_cache(checker, {f"{CURRENT}:linux/amd64": {"digest": CURRENT, "manifest_json": "null", "registry_url": None}})
+    route_cache(checker, {f"app@{CURRENT}:linux/amd64": {"digest": CURRENT, "manifest_json": "null", "registry_url": None}})
 
     result = await run_check(checker, container_dict())
 

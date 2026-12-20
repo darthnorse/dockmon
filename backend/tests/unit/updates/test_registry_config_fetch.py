@@ -9,7 +9,7 @@ import aiohttp
 import pytest
 
 from checker_fakes import DOCKER_LIST, DOCKER_MANIFEST, OCI_INDEX, VERSION_LABEL, digest
-from updates.registry_adapter import RegistryAdapter, TransientRegistryError
+from updates.registry_adapter import RegistryAdapter, TransientRegistryError, annotated_version
 
 BASE = "https://registry.example.com/v2/org/app"
 IMAGE = "registry.example.com/org/app:latest"
@@ -164,9 +164,8 @@ async def test_platform_absent_from_index_keeps_digest_with_empty_config(http):
 
 @pytest.mark.parametrize("blob_outcome", [
     FakeResponse(status=404),
-    asyncio.TimeoutError(),
-    RuntimeError("connection reset"),
-], ids=["404", "timeout", "exception"])
+    RuntimeError("malformed body"),
+], ids=["404", "exception"])
 async def test_single_manifest_blob_failure_keeps_raw_descriptor(http, blob_outcome):
     http.routes.update(single_manifest_routes())
     http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = blob_outcome
@@ -331,8 +330,8 @@ async def test_config_digest_reported_for_an_index(http, media_type, child_media
     assert result["manifest"]["config_digest"] == CONFIG
 
 
-BLOB_FAILURES = [FakeResponse(status=404), asyncio.TimeoutError(), RuntimeError("connection reset")]
-BLOB_FAILURE_IDS = ["404", "timeout", "exception"]
+BLOB_FAILURES = [FakeResponse(status=404), RuntimeError("malformed body")]
+BLOB_FAILURE_IDS = ["404", "exception"]
 
 
 @pytest.mark.parametrize("blob_outcome", BLOB_FAILURES, ids=BLOB_FAILURE_IDS)
@@ -513,3 +512,33 @@ async def test_rate_limited_child_manifest_is_not_cached_without_labels(http):
     result = await adapter.resolve_tag(IMAGE)
 
     assert result["manifest"]["config"] == CONFIG_BLOB
+
+
+NETWORK_FAILURES = [asyncio.TimeoutError(), aiohttp.ClientConnectionError("connection reset")]
+
+
+@pytest.mark.parametrize("failure", NETWORK_FAILURES, ids=["timeout", "connection"])
+async def test_single_manifest_blob_network_failure_is_transient(http, failure):
+    http.routes.update(single_manifest_routes())
+    http.routes[("GET", f"{BASE}/blobs/{CONFIG}")] = failure
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("failure", NETWORK_FAILURES, ids=["timeout", "connection"])
+async def test_index_child_manifest_network_failure_is_transient(http, failure):
+    http.routes.update(index_routes(DOCKER_LIST, DOCKER_MANIFEST))
+    http.routes[("GET", f"{BASE}/manifests/{AMD64}")] = failure
+
+    with pytest.raises(TransientRegistryError):
+        await RegistryAdapter().resolve_tag(IMAGE)
+
+
+@pytest.mark.parametrize("annotations", [
+    ["not", "a", "mapping"],
+    {VERSION_LABEL: 123},
+    {VERSION_LABEL: {"nested": "1.0"}},
+])
+def test_a_malformed_annotation_is_ignored(annotations):
+    assert annotated_version(annotations, {VERSION_LABEL: "1.2.3"}) == "1.2.3"

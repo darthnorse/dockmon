@@ -91,7 +91,7 @@ MUTANTS = [
       (DECISION + "test_same_label_new_digest_is_still_an_update",)),
     M("M6", CHECKER, "current_version = self._extract_version_from_tag(image)", "current_version = None",
       (DECISION + "test_versions_fall_back_to_tags",)),
-    M("M7", CHECKER, "latest_version = self._extract_version_from_tag(floating_tag)", "latest_version = None",
+    M("M7", CHECKER, "latest_version = registry_version or self._extract_version_from_tag(floating_tag)", "latest_version = registry_version",
       (DECISION + "test_versions_fall_back_to_tags",)),
     M("M8", CHECKER, "current_version = await self._get_container_image_version(container, running)", "current_version = None",
       (DECISION + "test_current_version_comes_from_container_label",)),
@@ -116,13 +116,13 @@ MUTANTS = [
       "return await self._fetch_config_from_manifest_list(\n"
       "                    registry, repository, manifest, token, platform\n"
       "                )",
-      "return None, None",
+      "return None, None, None",
       (CONFIG + "test_index_traverses_to_platform_manifest_and_blob",)),
     M("M15", ADAPTER,
-      "config_data, config_digest = await self._fetch_config_blob(\n"
+      "config_data, config_digest, image_annotations = await self._fetch_config_blob(\n"
       "                    registry, repository, manifest, token, platform\n"
       "                )",
-      "config_data, config_digest = None, None",
+      "config_data, config_digest, image_annotations = None, None, None",
       (CONFIG + "test_single_manifest_octet_stream_config_blob_yields_labels",)),
     M("M16", ADAPTER, 'if mode == "exact":', "if True:",
       (TAGS + "test_floating_tag_table",

@@ -27,7 +27,7 @@ CACHE_TTL_DEFAULT = int(os.getenv('DOCKMON_CACHE_TTL_DEFAULT', 6 * 3600))  # 6 h
 CACHE_TTL_DIGEST = int(os.getenv('DOCKMON_CACHE_TTL_DIGEST', 30 * 24 * 3600))  # 30 days: a digest never changes
 # A deleted digest stays deleted, but manifest GETs count against Docker Hub's pull limit
 CACHE_TTL_MISSING_DIGEST = 6 * 3600
-from updates.registry_adapter import get_registry_adapter, TransientRegistryError
+from updates.registry_adapter import OCI_VERSION_KEY, get_registry_adapter, TransientRegistryError
 from updates.changelog_resolver import resolve_changelog_url
 from alerts.engine import resolve_update_available_alerts
 from event_bus import Event, EventType, get_event_bus
@@ -35,7 +35,7 @@ from updates.types import MANIFEST_LIST_TYPES, match_platform_manifest
 from utils.keys import make_composite_key
 from utils.encryption import decrypt_password
 from utils.container_id import normalize_container_id
-from utils.image_ref import extract_image_repository, has_tag, image_platform, is_registry_host, sha256_digest_or_none
+from utils.image_ref import extract_image_repository, has_tag, image_platform, is_registry_host, sha256_digest_or_none, without_tag
 from utils.async_docker import async_docker_call
 
 logger = logging.getLogger(__name__)
@@ -431,7 +431,7 @@ class UpdateChecker:
             if cached_result.get("manifest_json"):
                 try:
                     parsed_manifest = json.loads(cached_result["manifest_json"])
-                    latest_manifest_labels = parsed_manifest.get("config", {}).get("config", {}).get("Labels", {}) or {}
+                    latest_manifest_labels = self._manifest_labels(parsed_manifest)
                     latest_manifest = parsed_manifest
                 except (ValueError, AttributeError):
                     pass
@@ -455,7 +455,7 @@ class UpdateChecker:
             latest_manifest = latest_result.get("manifest", {})
 
             # Extract manifest labels
-            latest_manifest_labels = latest_manifest.get("config", {}).get("config", {}).get("Labels", {}) or {}
+            latest_manifest_labels = self._manifest_labels(latest_manifest)
 
             # Store in cache for future lookups
             try:
@@ -488,8 +488,10 @@ class UpdateChecker:
         # A new index can differ only for other platforms (e.g. a late riscv64 build): then this
         # host's image is the same. The image store keeps only the index digest, so ask the registry.
         running_manifest = None
+        running_manifest_fetched = False
         if update_available and platform_digest and platform_known:
             running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
+            running_manifest_fetched = True
             if running_manifest and self._extract_platform_digest(running_manifest, platform) == platform_digest:
                 update_available = False
                 logger.info(f"[{container['name']}] {floating_tag} changed only for other platforms; the {platform} image is the same")
@@ -524,16 +526,19 @@ class UpdateChecker:
 
         # The OCI annotation describes the image itself; a label may be inherited from its base image
         annotated = latest_manifest.get("annotated_version")
-        registry_version = annotated or latest_manifest_labels.get("org.opencontainers.image.version")
+        registry_version = self._manifest_version(latest_manifest)
         if not update_available and registry_version:
             current_version = registry_version
         elif annotated:
-            # Compare like with like: the running image's own annotation, not its possibly inherited label
-            if running_manifest is None:
+            # Compare like with like: the running image's own annotation, never a possibly inherited label.
+            # A stale check knows only the image ID, which names no manifest in the registry.
+            if stale:
+                running_manifest = None
+            elif not running_manifest_fetched:
                 running_manifest = await self._running_image_manifest(image, current_digest, platform, auth)
-            current_version = self._manifest_version(running_manifest)
+            current_version = (running_manifest or {}).get("annotated_version")
 
-        # Fallback to image tag when no version was published (Issue #178)
+        # Fall back to the image tag when no version was published
         latest_version = registry_version or self._extract_version_from_tag(floating_tag)
         if not current_version:
             current_version = self._extract_version_from_tag(image)
@@ -689,15 +694,20 @@ class UpdateChecker:
         return ids
 
     async def _running_image_manifest(self, image: str, image_digest: str, platform: str, auth) -> Optional[Dict]:
-        """The running image's digest resolved in the registry; cached for long, as a digest never changes."""
-        cache_key = f"{image_digest}:{platform}"
+        """The running image's digest resolved in its repository; cached for long, as a digest never changes."""
+        # Scoped to the repository: a mirror may still hold a digest another repository deleted,
+        # and one registry must not answer for a digest pulled from another.
+        cache_key = f"{without_tag(image)}@{image_digest}:{platform}"
         try:
             cached = self.db.get_cached_image_digest(cache_key)
         except Exception as e:
             logger.warning(f"Failed to check image cache: {e}")
             cached = None
         if cached:
-            return json.loads(cached["manifest_json"])
+            try:
+                return json.loads(cached["manifest_json"])
+            except (TypeError, ValueError):
+                logger.warning(f"Ignoring an unreadable cache entry for {cache_key}")
         try:
             result = await self.registry.resolve_digest(image, image_digest, platform=platform, auth=auth)
         except TransientRegistryError:
@@ -721,8 +731,11 @@ class UpdateChecker:
         """Version of a resolved manifest: its annotation, else its config label."""
         if not manifest:
             return None
-        labels = manifest.get("config", {}).get("config", {}).get("Labels", {}) or {}
-        return manifest.get("annotated_version") or labels.get("org.opencontainers.image.version")
+        return manifest.get("annotated_version") or UpdateChecker._manifest_labels(manifest).get(OCI_VERSION_KEY)
+
+    @staticmethod
+    def _manifest_labels(manifest: Dict) -> Dict:
+        return ((manifest.get("config") or {}).get("config") or {}).get("Labels") or {}
 
     def _extract_version_from_tag(self, image_ref: str) -> Optional[str]:
         """

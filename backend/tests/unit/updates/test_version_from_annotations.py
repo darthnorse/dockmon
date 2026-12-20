@@ -9,8 +9,12 @@ from checker_fakes import (
     VERSION_LABEL,
     FakeClient,
     container_dict,
+    index_manifest,
     make_checker,
     registry_result,
+    repo_digests,
+    route_cache,
+    run_check,
 )
 from database import ContainerUpdate, DockerHostDB
 from updates.database_updater import update_container_records_after_update
@@ -24,16 +28,6 @@ def annotated(result_digest, version, labels=None):
     """What resolve_tag returns for an image whose version is an annotation."""
     result = registry_result(result_digest, labels=labels)
     result["manifest"]["annotated_version"] = version
-    return result
-
-
-def repo_digests(*digests):
-    return [f"app@{value}" for value in digests]
-
-
-async def run_check(checker, container):
-    result = await checker._check_container_update(container)
-    assert checker.registry.unexpected == []
     return result
 
 
@@ -72,14 +66,14 @@ class TestCheck:
 
         assert versions(result) == (True, "28.3.0", "28.4.0")
         cached = {call.kwargs["cache_key"]: call.kwargs["ttl_seconds"] for call in checker.db.cache_image_digest.call_args_list}
-        assert cached[f"{CURRENT}:linux/amd64"] == CACHE_TTL_DIGEST
+        assert cached[f"app@{CURRENT}:linux/amd64"] == CACHE_TTL_DIGEST
 
     async def test_a_cached_running_version_needs_no_registry_request(self):
         client = FakeClient(repo_digests=repo_digests(CURRENT))
         checker = make_checker({"app:stable": annotated(LATEST, "28.4.0")}, client=client)
         running = {"digest": CURRENT, "registry_url": "docker.io",
                    "manifest_json": json.dumps(annotated(CURRENT, "28.3.0")["manifest"])}
-        checker.db.get_cached_image_digest.side_effect = lambda key: running if key == f"{CURRENT}:linux/amd64" else None
+        route_cache(checker, {f"app@{CURRENT}:linux/amd64": running})
 
         result = await run_check(checker, container_dict())
 
@@ -155,3 +149,32 @@ def test_an_update_to_another_digest_forgets_the_old_version(db):
                                                  "sha256:other", invalidate_cache=False)
 
     assert stored_current_version(db) is None
+
+
+@pytest.mark.usefixtures("changelog_stub", "credentials_stub")
+class TestRunningImageWithoutAnnotation:
+    async def test_its_inherited_label_does_not_suppress_the_update(self):
+        # The running release predates the annotation; its label is Ubuntu's, not the app's
+        ubuntu = {VERSION_LABEL: "22.04"}
+        client = FakeClient(repo_digests=repo_digests(CURRENT), image_labels=ubuntu)
+        checker = make_checker({
+            "app:stable": annotated(LATEST, "1.5.0", labels=ubuntu),
+            f"app:stable@{CURRENT}": registry_result(CURRENT, labels=ubuntu),
+        }, client=client)
+
+        result = await run_check(checker, container_dict())
+
+        assert versions(result) == (True, None, "1.5.0")
+
+    async def test_a_failed_lookup_is_not_repeated_in_the_same_check(self):
+        client = FakeClient(repo_digests=repo_digests(CURRENT))
+        latest = registry_result(LATEST, manifest=index_manifest())
+        latest["manifest"]["annotated_version"] = "28.4.0"
+        checker = make_checker({
+            "app:stable": latest,
+            f"app:stable@{CURRENT}": TransientRegistryError("rate limited"),
+        }, client=client)
+
+        await run_check(checker, container_dict())
+
+        assert checker.registry.refs().count(f"app:stable@{CURRENT}") == 1

@@ -14,7 +14,7 @@ from fastapi import WebSocket
 
 from auth.api_key_auth import (
     Capabilities,
-    _check_ip_allowed,
+    check_ip_allowed,
     get_capabilities_for_group,
     get_capabilities_for_user,
     get_visible_host_ids_for_groups,
@@ -384,7 +384,7 @@ class ConnectionManager:
         def ip_no_longer_allowed(principal: Principal) -> bool:
             if not isinstance(principal, ApiKeyPrincipal) or principal.api_key_id != api_key_id:
                 return False
-            return not _check_ip_allowed(principal.client_ip, allowed_ips)
+            return not check_ip_allowed(principal.client_ip, allowed_ips)
 
         await self._close_connections(ip_no_longer_allowed, 4403, "IP address no longer allowed")
 

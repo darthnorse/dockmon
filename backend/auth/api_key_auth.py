@@ -158,7 +158,7 @@ def validate_api_key(
 
         # Check IP restrictions (if configured)
         if api_key_record.allowed_ips:
-            if not _check_ip_allowed(client_ip, api_key_record.allowed_ips):
+            if not check_ip_allowed(client_ip, api_key_record.allowed_ips):
                 logger.warning(
                     f"API key {api_key_record.name} used from unauthorized IP: {client_ip}"
                 )
@@ -215,7 +215,7 @@ def _as_utc(stored: Optional[datetime]) -> Optional[datetime]:
     return stored.replace(tzinfo=timezone.utc)
 
 
-def _check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
+def check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
     """
     Check if client IP is in allowed list.
 
@@ -227,9 +227,9 @@ def _check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
         True if IP is allowed, False otherwise
 
     Examples:
-        _check_ip_allowed("192.168.1.100", "192.168.1.0/24") → True
-        _check_ip_allowed("10.0.0.5", "192.168.1.0/24") → False
-        _check_ip_allowed("192.168.1.100", "192.168.1.100,10.0.0.1") → True
+        check_ip_allowed("192.168.1.100", "192.168.1.0/24") → True
+        check_ip_allowed("10.0.0.5", "192.168.1.0/24") → False
+        check_ip_allowed("192.168.1.100", "192.168.1.100,10.0.0.1") → True
     """
     try:
         client_addr = ip_address(client_ip)

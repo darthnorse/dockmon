@@ -18,7 +18,7 @@ from fastapi import HTTPException, Request
 from auth.api_key_auth import (
     generate_api_key,
     validate_api_key,
-    _check_ip_allowed,
+    check_ip_allowed,
     get_current_user_or_api_key,
 )
 from database import ApiKey, User, CustomGroup
@@ -65,60 +65,60 @@ class TestIpAllowlist:
 
     def test_check_ip_allowed_single_ip_match(self):
         """Single IP match allows access"""
-        assert _check_ip_allowed("192.168.1.100", "192.168.1.100") is True
+        assert check_ip_allowed("192.168.1.100", "192.168.1.100") is True
 
     def test_check_ip_allowed_single_ip_no_match(self):
         """Single IP mismatch denies access"""
-        assert _check_ip_allowed("192.168.1.100", "192.168.1.101") is False
+        assert check_ip_allowed("192.168.1.100", "192.168.1.101") is False
 
     def test_check_ip_allowed_cidr_match(self):
         """CIDR range match allows access"""
-        assert _check_ip_allowed("192.168.1.100", "192.168.1.0/24") is True
-        assert _check_ip_allowed("192.168.1.1", "192.168.1.0/24") is True
-        assert _check_ip_allowed("192.168.1.254", "192.168.1.0/24") is True
+        assert check_ip_allowed("192.168.1.100", "192.168.1.0/24") is True
+        assert check_ip_allowed("192.168.1.1", "192.168.1.0/24") is True
+        assert check_ip_allowed("192.168.1.254", "192.168.1.0/24") is True
 
     def test_check_ip_allowed_cidr_no_match(self):
         """CIDR range mismatch denies access"""
-        assert _check_ip_allowed("192.168.2.100", "192.168.1.0/24") is False
-        assert _check_ip_allowed("10.0.0.1", "192.168.1.0/24") is False
+        assert check_ip_allowed("192.168.2.100", "192.168.1.0/24") is False
+        assert check_ip_allowed("10.0.0.1", "192.168.1.0/24") is False
 
     def test_check_ip_allowed_multiple_entries_first_match(self):
         """Multiple entries: first entry matches"""
         allowed_ips = "192.168.1.0/24,10.0.0.1"
-        assert _check_ip_allowed("192.168.1.100", allowed_ips) is True
+        assert check_ip_allowed("192.168.1.100", allowed_ips) is True
 
     def test_check_ip_allowed_multiple_entries_second_match(self):
         """Multiple entries: second entry matches"""
         allowed_ips = "192.168.1.0/24,10.0.0.1"
-        assert _check_ip_allowed("10.0.0.1", allowed_ips) is True
+        assert check_ip_allowed("10.0.0.1", allowed_ips) is True
 
     def test_check_ip_allowed_multiple_entries_no_match(self):
         """Multiple entries: no match denies access"""
         allowed_ips = "192.168.1.0/24,10.0.0.1"
-        assert _check_ip_allowed("172.16.0.1", allowed_ips) is False
+        assert check_ip_allowed("172.16.0.1", allowed_ips) is False
 
     def test_check_ip_allowed_whitespace_handling(self):
         """Whitespace in allowed_ips is handled correctly"""
         allowed_ips = " 192.168.1.100 , 10.0.0.1 "
-        assert _check_ip_allowed("192.168.1.100", allowed_ips) is True
-        assert _check_ip_allowed("10.0.0.1", allowed_ips) is True
+        assert check_ip_allowed("192.168.1.100", allowed_ips) is True
+        assert check_ip_allowed("10.0.0.1", allowed_ips) is True
 
     def test_check_ip_allowed_invalid_client_ip(self):
         """Invalid client IP denies access"""
-        assert _check_ip_allowed("not-an-ip", "192.168.1.0/24") is False
+        assert check_ip_allowed("not-an-ip", "192.168.1.0/24") is False
 
     def test_check_ip_allowed_invalid_allowed_ip_skipped(self):
         """Invalid entry in allowed_ips is skipped"""
         allowed_ips = "invalid,192.168.1.100"
         # Should skip 'invalid' and check '192.168.1.100'
-        assert _check_ip_allowed("192.168.1.100", allowed_ips) is True
-        assert _check_ip_allowed("10.0.0.1", allowed_ips) is False
+        assert check_ip_allowed("192.168.1.100", allowed_ips) is True
+        assert check_ip_allowed("10.0.0.1", allowed_ips) is False
 
     def test_check_ip_allowed_ipv6_support(self):
         """IPv6 addresses are supported"""
-        assert _check_ip_allowed("2001:db8::1", "2001:db8::/32") is True
-        assert _check_ip_allowed("2001:db8::1", "2001:db8::1") is True
-        assert _check_ip_allowed("2001:db9::1", "2001:db8::/32") is False
+        assert check_ip_allowed("2001:db8::1", "2001:db8::/32") is True
+        assert check_ip_allowed("2001:db8::1", "2001:db8::1") is True
+        assert check_ip_allowed("2001:db9::1", "2001:db8::/32") is False
 
 
 class TestValidateApiKey:

@@ -82,7 +82,7 @@ from backup.paths import BackupPaths
 from backup.scheduler import BackupScheduler
 from security.audit import security_audit
 from security.rate_limiting import rate_limiter, rate_limit_auth, rate_limit_hosts, rate_limit_containers, rate_limit_notifications, rate_limit_default
-from auth.api_key_auth import BEARER_PREFIX, _check_ip_allowed, validate_api_key
+from auth.api_key_auth import BEARER_PREFIX, check_ip_allowed, validate_api_key
 from auth.api_key_auth import get_current_user_or_api_key as get_current_user, require_capability, check_auth_capability, has_capability_for_user, Capabilities, get_visible_host_ids_for_auth, get_visible_host_ids_for_user, filter_visible_hosts, visible_host_models, host_is_visible, require_host_access, require_source_host_access, check_host_access, check_composite_keys_visible, check_host_ids_visible
 from auth.utils import get_auditable_user_info
 from websocket.connection import API_KEY_TOPICS, ApiKeyPrincipal, ConnectionManager, DateTimeEncoder, Principal, UserPrincipal
@@ -6225,7 +6225,7 @@ async def _validate_ws_api_key(websocket: WebSocket, principal: ApiKeyPrincipal)
         if api_key is None or api_key.revoked_at is not None:
             await websocket.close(code=4401, reason="API key revoked")
             return False
-        if api_key.allowed_ips and not _check_ip_allowed(principal.client_ip, api_key.allowed_ips):
+        if api_key.allowed_ips and not check_ip_allowed(principal.client_ip, api_key.allowed_ips):
             await websocket.close(code=4403, reason="IP address no longer allowed")
             return False
     return True

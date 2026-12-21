@@ -61,7 +61,7 @@ MESSAGE_CAPABILITY_MAP: dict[str, Optional[str]] = {
 
 # API-key sockets get a small, stable set of message types; the rest is internal to the UI.
 API_KEY_DEFAULT_TYPES = frozenset({
-    "new_event", "host_status_changed", "container_recreated", "host_added", "host_removed",
+    "new_event", "host_status_changed", "container_recreated", "host_added", "host_removed", "host_migrated",
 })
 # Heavier message types an API-key socket must ask for with {"type": "subscribe", "topics": [...]}
 API_KEY_TOPICS: dict[str, frozenset] = {

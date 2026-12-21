@@ -6381,6 +6381,14 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
 
             # Handle different message types
             if message.get("type") == "subscribe_stats":
+                if isinstance(principal, ApiKeyPrincipal):
+                    # The stream only exists for directly connected hosts; keys would get silence for agent hosts
+                    await websocket.send_text(json.dumps({
+                        "type": "error",
+                        "error": "not_supported",
+                        "message": "subscribe_stats is not available to API keys",
+                    }))
+                    continue
                 container_id = message.get("container_id")
                 requested_host = message.get("host_id")
                 if isinstance(container_id, str) and container_id and "containers.view" in monitor.manager.get_capabilities(websocket):
@@ -6428,15 +6436,16 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                     try:
                         containers = await monitor.get_containers()  # Must await async function
                         visible_hosts = monitor.manager.get_visible_hosts(websocket)
+                        can_view = "containers.view" in monitor.manager.get_capabilities(websocket)
                         # Match by short_id (12 chars) or full id (64 chars) - agent containers use both
-                        container_exists = host_is_visible(host_id, visible_hosts) and any(
+                        container_exists = can_view and host_is_visible(host_id, visible_hosts) and any(
                             (c.short_id == container_id or c.id == container_id) and c.host_id == host_id
                             for c in containers
                         )
                         if container_exists:
                             monitor.stats_manager.add_modal_container(container_id, host_id, connection_id)
                         else:
-                            logger.warning(f"User attempted to access stats for non-existent container: {container_id[:12]} on host {host_id[:8]}")
+                            logger.warning(f"modal_opened refused, container missing or not visible: {container_id[:12]} on host {host_id[:8]}")
                     except Exception as e:
                         logger.error(f"Error validating container access: {e}")
 

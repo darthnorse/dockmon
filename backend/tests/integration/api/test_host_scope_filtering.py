@@ -823,6 +823,14 @@ def _drain_until(ws, msg_type: str, limit: int = 5):
     raise AssertionError(f"no {msg_type} message received")
 
 
+def _revoke_containers_view(ws, session, user: User) -> None:
+    group_id = session.query(UserGroupMembership).filter_by(user_id=user.id).one().group_id
+    session.query(GroupPermission).filter_by(group_id=group_id, capability="containers.view").delete()
+    session.commit()
+    invalidate_group_permissions_cache()
+    ws.portal.call(main_module.monitor.manager.refresh_all_capabilities)
+
+
 @pytest.mark.integration
 class TestWebSocketVisibility:
     def test_initial_state_and_immediate_update_are_scoped(self, client, ws_sessions):
@@ -961,6 +969,60 @@ class TestWebSocketVisibility:
             ws.send_json({"type": "ping"})
             assert ws.receive_json() == {"type": "pong"}
             assert "h1:aaa111111111" not in realtime.stats_subscribers
+
+    def test_revoke_during_a_stats_lookup_refuses_the_subscription(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+
+            async def get_containers_during_revoke():
+                monitor.manager._connection_visible_hosts[monitor.manager.active_connections[0]] = set()
+                return list(CONTAINERS)
+
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
+            monkeypatch.setattr(monitor, "get_containers", get_containers_during_revoke)
+            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
+            _ping(ws)
+            assert not monitor.realtime.stats_subscribers
+
+    def test_subscribe_stats_checks_the_current_capabilities(self, client, ws_sessions, db_session):
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            _revoke_containers_view(ws, db_session, ws_sessions["dev"])
+            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
+            _ping(ws)
+            assert not main_module.monitor.realtime.stats_subscribers
+
+    def test_modal_opened_needs_the_current_containers_view(self, client, ws_sessions, db_session):
+        stats_manager = main_module.monitor.stats_manager
+        opened = {"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"}
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            ws.send_json(opened)
+            _ping(ws)
+            assert stats_manager.modal_containers == {"h1:aaa111111111"}
+            ws.send_json({**opened, "type": "modal_closed"})
+            _ping(ws)
+            assert not stats_manager.modal_containers
+
+            _revoke_containers_view(ws, db_session, ws_sessions["dev"])
+            ws.send_json(opened)
+            _ping(ws)
+            assert not stats_manager.modal_containers
+
+    def test_revoke_during_the_modal_opened_lookup_refuses_it(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+
+            async def get_containers_during_revoke():
+                monitor.manager._connection_capabilities[monitor.manager.active_connections[0]] = set()
+                return list(CONTAINERS)
+
+            monkeypatch.setattr(monitor, "get_containers", get_containers_during_revoke)
+            ws.send_json({"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"})
+            _ping(ws)
+            assert not monitor.stats_manager.modal_containers
 
 
 # ---------------------------------------------------------------------------
@@ -1110,34 +1172,6 @@ class TestWebSocketApiKeyAuth:
             assert {c["host_id"] for c in update["data"]["containers"]} == {"h2"}
             assert set(update["data"]["container_sparklines"]) == {"h2:ccc333333333"}
 
-    def test_revoke_during_a_stats_lookup_refuses_the_subscription(self, client, ws_keys, monkeypatch):
-        monitor = main_module.monitor
-        with _connect_key(client, ws_keys.dev_raw) as ws:
-            ws.receive_json()
-
-            async def get_containers_during_revoke():
-                monitor.manager._connection_visible_hosts[monitor.manager.active_connections[0]] = set()
-                return list(CONTAINERS)
-
-            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
-            monkeypatch.setattr(monitor, "get_containers", get_containers_during_revoke)
-            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
-            _ping(ws)
-            assert not monitor.realtime.stats_subscribers
-
-    def test_subscribe_stats_checks_the_current_capabilities(self, client, ws_keys):
-        monitor = main_module.monitor
-        with _connect_key(client, ws_keys.dev_raw) as ws:
-            ws.receive_json()
-            ws_keys.session.query(GroupPermission).filter_by(
-                group_id=ws_keys.dev_group.id, capability="containers.view").delete()
-            ws_keys.session.commit()
-            invalidate_group_permissions_cache()
-            ws.portal.call(monitor.manager.refresh_all_capabilities)
-            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
-            _ping(ws)
-            assert not monitor.realtime.stats_subscribers
-
     async def test_expiry_racing_a_client_disconnect_does_not_raise(self):
         ws = AsyncMock()
         ws.close.side_effect = RuntimeError('Cannot call "send" once a close message has been sent.')
@@ -1229,13 +1263,16 @@ class TestWebSocketApiKeyAuth:
                 assert response.status_code == 200
                 assert monitor.stats_manager.stop_all_streams.await_count == (0 if browser_connected else 1)
 
-    def test_key_can_still_subscribe_to_stats(self, client, ws_keys):
-        realtime = main_module.monitor.realtime
+    def test_subscribe_stats_is_refused_for_a_key(self, client, ws_keys):
         with _connect_key(client, ws_keys.dev_raw) as ws:
             ws.receive_json()
             ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
-            _ping(ws)
-            assert set(realtime.stats_subscribers) == {"h1:aaa111111111"}
+            ws.send_json({"type": "ping"})
+            error = ws.receive_json()
+            assert (error["type"], error.get("error")) == ("error", "not_supported")
+            assert "subscribe_stats" in error["message"]
+            assert ws.receive_json() == {"type": "pong"}
+            assert not main_module.monitor.realtime.stats_subscribers
 
 
 @pytest.mark.integration
@@ -1248,6 +1285,20 @@ class TestWebSocketApiKeyTopics:
             ws.portal.call(manager.broadcast, CONTAINERS_UPDATE_H1)
             ws.portal.call(manager.broadcast, HOST_H1_OFFLINE)
             assert ws.receive_json() == HOST_H1_OFFLINE
+
+    def test_key_socket_is_told_when_a_visible_host_is_migrated(self, client, ws_keys):
+        manager = main_module.monitor.manager
+
+        def migrated(new_host_id):
+            return {"type": "host_migrated", "data": {
+                "old_host_id": "old", "old_host_name": "Old", "new_host_id": new_host_id, "new_host_name": None}}
+
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+            ws.portal.call(manager.broadcast, migrated("h2"))
+            ws.portal.call(manager.broadcast, migrated("h1"))
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json() == migrated("h1")
 
     def test_containers_update_after_subscribe_and_not_after_unsubscribe(self, client, ws_keys):
         manager = main_module.monitor.manager

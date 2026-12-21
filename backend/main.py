@@ -6244,10 +6244,8 @@ async def _set_api_key_topics(websocket: WebSocket, principal: Principal, messag
 @app.websocket("/ws/")
 async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = Cookie(None)):
     """WebSocket endpoint for real-time updates; a session cookie or an API key"""
-    # Generate a unique connection ID for rate limiting
     connection_id = f"ws_{id(websocket)}_{time.time()}"
 
-    # Authenticate before accepting connection
     principal = await _authenticate_ws(websocket, session_id)
     if principal is None:
         return

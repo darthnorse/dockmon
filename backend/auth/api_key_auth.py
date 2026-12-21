@@ -61,7 +61,6 @@ def generate_api_key() -> Tuple[str, str, str]:
     # Generate 32 random bytes (256 bits of entropy)
     random_token = secrets.token_urlsafe(32)
 
-    # Create full key with prefix
     plaintext_key = f"{API_KEY_PREFIX}{random_token}"
 
     # Hash for storage (NEVER store plaintext!)
@@ -97,7 +96,6 @@ def validate_api_key(
     5. IP address allowed (if IP restrictions set)
     6. User account exists and active
     """
-    # Basic format validation
     if not api_key or not api_key.startswith(API_KEY_PREFIX):
         logger.warning(f"Invalid API key format from {client_ip}")
         security_audit.log_event(

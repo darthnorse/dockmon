@@ -1924,7 +1924,6 @@ class DockerMonitor:
                         host_metrics = {}
                         host_sparklines = {}
 
-                        # Group containers by host and aggregate stats
                         for host_id, host in self.hosts.items():
                             # Agents push stats on their own; other hosts read as zero without streams
                             if not streams_wanted and host.connection_type != 'agent':

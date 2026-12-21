@@ -286,7 +286,6 @@ class ConnectionManager:
         await self._close_shells_without_capability({user_id: caps})
 
     async def refresh_all_capabilities(self):
-        """Re-fetch cached capabilities for every connection, users and API keys."""
         # Snapshot principals under lock, fetch capabilities outside to minimize critical section
         async with self._lock:
             ws_principals = list(self._connection_principals.items())
@@ -360,7 +359,6 @@ class ConnectionManager:
         await self._close_connections(belongs_to_user, 4401, "User account deleted")
 
     async def disconnect_api_key(self, api_key_id: int, reason: str = "API key revoked"):
-        """Close every connection that authenticated with this API key."""
         def uses_key(principal: Principal) -> bool:
             return isinstance(principal, ApiKeyPrincipal) and principal.api_key_id == api_key_id
 

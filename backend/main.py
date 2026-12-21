@@ -6460,7 +6460,6 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                         monitor.stats_manager.add_modal_container(container_id, host_id, connection_id)
 
             elif message.get("type") == "modal_closed":
-                # Remove container from modal tracking
                 container_id = _str_field(message, "container_id")
                 host_id = _str_field(message, "host_id")
                 if container_id and host_id:

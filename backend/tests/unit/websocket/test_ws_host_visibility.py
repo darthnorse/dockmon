@@ -10,6 +10,7 @@ plus the dynamic deployment status_to_event tables and the image-pull
 event_type). A new emitter must be added here AND classified in both maps.
 """
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +19,7 @@ import pytest
 import websocket.connection as connection_module
 from realtime import ContainerStats, RealtimeMonitor
 from utils.response_filtering import DROP, PRUNE, WS_HOST_VISIBILITY, filter_ws_host_visibility
-from websocket.connection import MESSAGE_CAPABILITY_MAP, ConnectionManager
+from websocket.connection import MESSAGE_CAPABILITY_MAP, ApiKeyPrincipal, ConnectionManager, UserPrincipal
 
 EMITTED_WS_TYPES = {
     # docker_monitor/monitor.py
@@ -222,7 +223,7 @@ ALL_CAPS = {"containers.view", "hosts.view", "events.view", "batch.view", "stack
 async def _manager_with(*connections):
     manager = ConnectionManager()
     for ws, user_id, caps, visible in connections:
-        await manager.connect(ws, user_id=user_id, capabilities=caps, visible_host_ids=visible)
+        await manager.connect(ws, UserPrincipal(user_id), capabilities=caps, visible_host_ids=visible)
     return manager
 
 
@@ -277,8 +278,7 @@ class TestBroadcastFailClosed:
     async def test_env_filter_composes_with_host_prune(self):
         scoped = FakeWebSocket()
         manager = await _manager_with((scoped, 1, ALL_CAPS - {"containers.view_env"}, {"h2"}))
-        with patch.object(connection_module, "has_capability_for_user", return_value=False):
-            await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         containers = scoped.sent[0]["data"]["containers"]
         assert [c["host_id"] for c in containers] == ["h2"]
         assert all("env" not in c for c in containers)
@@ -286,8 +286,7 @@ class TestBroadcastFailClosed:
     async def test_unrestricted_payload_is_byte_identical_to_input(self):
         admin = FakeWebSocket()
         manager = await _manager_with((admin, 1, ALL_CAPS, None))
-        with patch.object(connection_module, "has_capability_for_user", return_value=True):
-            await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         assert admin.sent == [CONTAINERS_UPDATE]
 
 
@@ -370,18 +369,70 @@ class TestRealtimeRevocation:
 class TestBroadcastResilience:
     async def test_transform_failure_skips_only_that_connection(self):
         broken, healthy = FakeWebSocket(), FakeWebSocket()
-        manager = await _manager_with((broken, 1, ALL_CAPS, None), (healthy, 2, ALL_CAPS, None))
+        manager = await _manager_with((broken, 1, ALL_CAPS - {"containers.view_env"}, None), (healthy, 2, ALL_CAPS, None))
 
-        def explode(message, user_id):
-            if user_id == 1:
-                raise RuntimeError("cache down")
+        def explode(message, can_view_env):
+            if not can_view_env:
+                raise RuntimeError("filter failed")
             return message
 
-        with patch.object(manager, "_filter_container_message", side_effect=explode):
+        with patch.object(connection_module, "filter_ws_container_message", side_effect=explode):
             await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
         assert broken.sent == []
         assert healthy.sent == [CONTAINERS_UPDATE]
         assert broken in manager.active_connections
+
+    async def test_capability_lost_during_an_earlier_send_applies_to_later_connections(self):
+        first, second = FakeWebSocket(), FakeWebSocket()
+        manager = await _manager_with((first, 1, ALL_CAPS | {"containers.view_env"}, None),
+                                      (second, 2, ALL_CAPS | {"containers.view_env"}, None))
+
+        async def revoke_while_sending(_text):
+            manager._connection_capabilities[second] = {"containers.view"}
+
+        first.send_text = revoke_while_sending
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        assert all("env" not in c for c in second.sent[0]["data"]["containers"])
+
+
+class TestStalledClose:
+    """close() waits for the peer; one that never answers must not delay the other revocations."""
+
+    @staticmethod
+    def _stalled(answered: asyncio.Event) -> FakeWebSocket:
+        ws = FakeWebSocket()
+
+        async def close(code=1000, reason=""):
+            await answered.wait()
+
+        ws.close = close
+        return ws
+
+    async def test_revoked_key_loses_all_its_sockets_at_once(self):
+        answered = asyncio.Event()
+        stalled, other = self._stalled(answered), FakeWebSocket()
+        manager = ConnectionManager()
+        for ws in (stalled, other):
+            await manager.connect(ws, ApiKeyPrincipal(api_key_id=1, group_id=1, created_by_user_id=1,
+                                                      client_ip="10.0.0.5", expires_at=None), ALL_CAPS, None)
+        revoke = asyncio.create_task(manager.disconnect_api_key(1))
+        await asyncio.sleep(0.01)
+        assert manager.active_connections == []
+        assert other.closed == (4401, "API key revoked")
+        answered.set()
+        await revoke
+
+    async def test_deleted_users_shells_do_not_wait_for_other_sockets(self):
+        answered = asyncio.Event()
+        stalled_ws, stalled_shell, shell = self._stalled(answered), self._stalled(answered), FakeWebSocket()
+        manager = await _manager_with((stalled_ws, 1, ALL_CAPS, None))
+        await manager.register_shell(stalled_shell, 1, "h1")
+        await manager.register_shell(shell, 1, "h1")
+        delete = asyncio.create_task(manager.disconnect_user(1))
+        await asyncio.sleep(0.01)
+        assert shell.closed == (4401, "User account deleted")
+        answered.set()
+        await delete
 
 
 class TestLegacyStatsStream:

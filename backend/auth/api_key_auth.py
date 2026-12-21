@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 # Constants
 BEARER_PREFIX = "Bearer "
+API_KEY_PREFIX = "dockmon_"
 _MUST_CHANGE_PASSWORD_ALLOWED_PATHS = frozenset({
     "/api/v2/auth/change-password",
     "/api/v2/auth/me",
@@ -60,8 +61,7 @@ def generate_api_key() -> Tuple[str, str, str]:
     # Generate 32 random bytes (256 bits of entropy)
     random_token = secrets.token_urlsafe(32)
 
-    # Create full key with prefix
-    plaintext_key = f"dockmon_{random_token}"
+    plaintext_key = f"{API_KEY_PREFIX}{random_token}"
 
     # Hash for storage (NEVER store plaintext!)
     key_hash = hashlib.sha256(plaintext_key.encode()).hexdigest()
@@ -96,8 +96,7 @@ def validate_api_key(
     5. IP address allowed (if IP restrictions set)
     6. User account exists and active
     """
-    # Basic format validation
-    if not api_key or not api_key.startswith("dockmon_"):
+    if not api_key or not api_key.startswith(API_KEY_PREFIX):
         logger.warning(f"Invalid API key format from {client_ip}")
         security_audit.log_event(
             event_type="api_key_invalid_format",
@@ -142,9 +141,7 @@ def validate_api_key(
 
         # Check if expired
         if api_key_record.expires_at is not None:
-            # SQLite stores naive datetimes - make it timezone-aware for comparison
-            expires_at_aware = api_key_record.expires_at.replace(tzinfo=timezone.utc)
-            if datetime.now(timezone.utc) > expires_at_aware:
+            if datetime.now(timezone.utc) > _as_utc(api_key_record.expires_at):
                 logger.warning(f"Expired API key used: {api_key_record.name} from {client_ip}")
                 security_audit.log_event(
                     event_type="api_key_expired_used",
@@ -160,7 +157,7 @@ def validate_api_key(
 
         # Check IP restrictions (if configured)
         if api_key_record.allowed_ips:
-            if not _check_ip_allowed(client_ip, api_key_record.allowed_ips):
+            if not check_ip_allowed(client_ip, api_key_record.allowed_ips):
                 logger.warning(
                     f"API key {api_key_record.name} used from unauthorized IP: {client_ip}"
                 )
@@ -205,11 +202,19 @@ def validate_api_key(
             "group_name": group.name,
             "created_by_user_id": api_key_record.created_by_user_id,
             "created_by_username": created_by_username,
+            "expires_at": _as_utc(api_key_record.expires_at),
             "auth_type": "api_key",
         }
 
 
-def _check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
+def _as_utc(stored: Optional[datetime]) -> Optional[datetime]:
+    """SQLite returns naive datetimes; they are stored in UTC."""
+    if stored is None:
+        return None
+    return stored.replace(tzinfo=timezone.utc)
+
+
+def check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
     """
     Check if client IP is in allowed list.
 
@@ -221,9 +226,9 @@ def _check_ip_allowed(client_ip: str, allowed_ips: str) -> bool:
         True if IP is allowed, False otherwise
 
     Examples:
-        _check_ip_allowed("192.168.1.100", "192.168.1.0/24") → True
-        _check_ip_allowed("10.0.0.5", "192.168.1.0/24") → False
-        _check_ip_allowed("192.168.1.100", "192.168.1.100,10.0.0.1") → True
+        check_ip_allowed("192.168.1.100", "192.168.1.0/24") → True
+        check_ip_allowed("10.0.0.5", "192.168.1.0/24") → False
+        check_ip_allowed("192.168.1.100", "192.168.1.100,10.0.0.1") → True
     """
     try:
         client_addr = ip_address(client_ip)

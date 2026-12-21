@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from database import ApiKey, User, CustomGroup
 from auth.api_key_auth import generate_api_key, get_current_user_or_api_key, require_capability
+from auth.custom_groups_routes import ws_manager
 from auth.shared import db
 from audit.audit_logger import AuditAction, AuditEntityType, log_audit, get_client_info
 from auth.utils import format_timestamp, format_timestamp_required, get_auditable_user_info
@@ -362,8 +363,14 @@ async def update_api_key(
         )
 
         logger.info(f"{display_name} updated API key: {api_key.name}")
+        allowed_ips = api_key.allowed_ips
 
-        return {"message": "API key updated successfully"}
+    if 'allowed_ips' in data.model_fields_set:
+        manager = ws_manager()
+        if manager:
+            await manager.recheck_api_key_ips(key_id, allowed_ips)
+
+    return {"message": "API key updated successfully"}
 
 
 @router.delete("/{key_id}", dependencies=[Depends(require_capability("apikeys.manage_other"))])
@@ -437,4 +444,9 @@ async def revoke_api_key(
 
         logger.info(f"{display_name} revoked API key: {api_key.name}")
 
-        return {"message": "API key revoked successfully"}
+    # Revoking stops new requests; open WebSockets keep streaming until closed
+    manager = ws_manager()
+    if manager:
+        await manager.disconnect_api_key(key_id)
+
+    return {"message": "API key revoked successfully"}

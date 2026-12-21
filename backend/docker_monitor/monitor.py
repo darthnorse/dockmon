@@ -1809,7 +1809,7 @@ class DockerMonitor:
         except Exception as e:
             logger.error(f"Failed to connect to event stream: {e}")
 
-        has_viewers = False
+        pushes_updates = False
         while True:
             try:
                 await self._reconcile_stats_service()
@@ -1822,14 +1822,15 @@ class DockerMonitor:
                 # Cache containers for alert evaluation (avoid redundant Docker API queries)
                 self._last_containers = containers
 
-                # Check if we have active viewers (for adaptive polling interval)
-                has_viewers = self.manager.has_active_connections()
-                logger.debug(f"Monitor loop: has_viewers={has_viewers}, active_connections={len(self.manager.active_connections)}")
+                has_viewers = self.manager.viewer_count() > 0
+                pushes_updates = has_viewers or self.manager.has_receiver("containers_update")
+                # Persistence keeps the streams up with no viewers so historical collection continues
+                streams_wanted = has_viewers or getattr(self.settings, 'stats_persistence_enabled', False)
+                logger.debug(f"Monitor loop: pushes_updates={pushes_updates}, streams_wanted={streams_wanted}, "
+                             f"active_connections={len(self.manager.active_connections)}")
 
-                # Periodic stream reconciliation (safety net) — also runs with
-                # no viewers when persistence is on so historical collection continues.
-                persistence_on = getattr(self.settings, 'stats_persistence_enabled', False)
-                if (has_viewers or persistence_on) and containers:
+                # Periodic stream reconciliation (safety net)
+                if streams_wanted and containers:
                     try:
                         containers_needing_stats = self.stats_manager.determine_containers_needing_stats(
                             containers,
@@ -1908,8 +1909,7 @@ class DockerMonitor:
                 # V1 alert processor removed - v2 uses event-driven alerts via handle_container_event()
                 # Container state changes are detected via Docker events in _handle_go_event()
 
-                # Only fetch and broadcast stats if there are active viewers
-                if has_viewers:
+                if pushes_updates:
                     # Prepare broadcast data
                     broadcast_data = {
                         "containers": [c.dict() for c in containers],
@@ -1924,11 +1924,12 @@ class DockerMonitor:
                         host_metrics = {}
                         host_sparklines = {}
 
-                        # Group containers by host and aggregate stats
-                        for host_id in self.hosts.keys():
+                        for host_id, host in self.hosts.items():
+                            # Agents push stats on their own; other hosts read as zero without streams
+                            if not streams_wanted and host.connection_type != 'agent':
+                                continue
                             host_containers = [c for c in containers if c.host_id == host_id]
                             running_containers = [c for c in host_containers if c.status == 'running']
-                            host = self.hosts[host_id]
 
                             # Systemd agents: Use agent-reported stats from /proc (accurate host-level metrics)
                             # Systemd agents send CPU/memory from /proc/stat and /proc/meminfo directly
@@ -2030,7 +2031,7 @@ class DockerMonitor:
 
                         # Collect sparklines for ALL containers (running or not)
                         # This ensures we always send sparkline data in every broadcast
-                        if container.state == 'running':
+                        if streams_wanted and container.state == 'running':
                             # Feed stats to history buffer (use 0 for missing values)
                             cpu_val = container.cpu_percent if container.cpu_percent is not None else 0
                             mem_val = container.memory_percent if container.memory_percent is not None else 0
@@ -2079,8 +2080,8 @@ class DockerMonitor:
             except Exception as e:
                 logger.error(f"Error in monitoring loop: {e}")
 
-            # Adaptive polling: respect user's polling_interval when viewers present, 10s when idle for efficiency
-            interval = self.settings.polling_interval if has_viewers else 10
+            # Adaptive polling: respect user's polling_interval when someone receives updates, 10s when idle for efficiency
+            interval = self.settings.polling_interval if pushes_updates else 10
             await asyncio.sleep(interval)
 
     async def _reserve_auto_restart(self, container_key: str) -> Optional[object]:

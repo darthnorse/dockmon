@@ -5,7 +5,6 @@ Principals: unrestricted (group without scope rows), dev-scoped (group scoped to
 `dev`), orphan (group scoped to a tag no host carries -> sees nothing).
 """
 
-import hashlib
 import json
 import secrets
 import uuid
@@ -21,7 +20,7 @@ from starlette.requests import Request
 from starlette.websockets import WebSocketDisconnect
 
 import main as main_module
-from auth.api_key_auth import invalidate_group_permissions_cache
+from auth.api_key_auth import generate_api_key, invalidate_group_permissions_cache
 from auth.capabilities import ALL_CAPABILITIES
 from database import (
     Agent, AlertRuleV2, AlertV2, ApiKey, ContainerHttpHealthCheck, ContainerUpdate, CustomGroup, DatabaseManager,
@@ -76,10 +75,9 @@ def _group_with_all_caps(session, name: str, *scope_tags: Tag) -> CustomGroup:
 
 
 def _create_api_key(session, name: str, group: CustomGroup, **fields) -> tuple[str, ApiKey]:
-    raw_key = f"dockmon_{secrets.token_hex(16)}"
+    raw_key, key_hash, key_prefix = generate_api_key()
     api_key = ApiKey(
-        group_id=group.id, name=name,
-        key_hash=hashlib.sha256(raw_key.encode()).hexdigest(), key_prefix=raw_key[:12],
+        group_id=group.id, name=name, key_hash=key_hash, key_prefix=key_prefix,
         created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc), **fields,
     )
     session.add(api_key)
@@ -1091,6 +1089,41 @@ class TestWebSocketApiKeyAuth:
             data = ws.receive_json()["data"]
             assert data["hosts"] == []
             assert {c["host_id"] for c in data["containers"]} == {"h2"}
+
+    def test_revoke_while_sending_initial_state_applies_to_the_first_update(self, client, ws_sessions, monkeypatch):
+        manager = main_module.monitor.manager
+        original_connect = manager.connect
+
+        async def connect_with_revoke_on_send(websocket, **kwargs):
+            await original_connect(websocket, **kwargs)
+            send_text = websocket.send_text
+
+            async def send_then_narrow_the_scope(text):
+                await send_text(text)
+                manager._connection_visible_hosts[websocket] = {"h2"}
+
+            websocket.send_text = send_then_narrow_the_scope
+
+        monkeypatch.setattr(manager, "connect", connect_with_revoke_on_send)
+        with _connect(client, "admin-cookie") as ws:
+            update = _drain_until(ws, "containers_update")
+            assert {c["host_id"] for c in update["data"]["containers"]} == {"h2"}
+            assert set(update["data"]["container_sparklines"]) == {"h2:ccc333333333"}
+
+    def test_revoke_during_a_stats_lookup_refuses_the_subscription(self, client, ws_keys, monkeypatch):
+        monitor = main_module.monitor
+        with _connect_key(client, ws_keys.dev_raw) as ws:
+            ws.receive_json()
+
+            async def get_containers_during_revoke():
+                monitor.manager._connection_visible_hosts[monitor.manager.active_connections[0]] = set()
+                return list(CONTAINERS)
+
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
+            monkeypatch.setattr(monitor, "get_containers", get_containers_during_revoke)
+            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
+            _ping(ws)
+            assert not monitor.realtime.stats_subscribers
 
     def test_subscribe_stats_checks_the_current_capabilities(self, client, ws_keys):
         monitor = main_module.monitor

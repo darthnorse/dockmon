@@ -6303,23 +6303,6 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                 logger.info(f"Started stats streams for {len(containers_needing_stats)} containers (first viewer connected)")
 
         # Send initial state
-        settings_dict = {
-            "max_retries": monitor.settings.max_retries,
-            "retry_delay": monitor.settings.retry_delay,
-            "default_auto_restart": monitor.settings.default_auto_restart,
-            "polling_interval": monitor.settings.polling_interval,
-            "connection_timeout": monitor.settings.connection_timeout,
-            "enable_notifications": monitor.settings.enable_notifications,
-            "alert_template": getattr(monitor.settings, 'alert_template', None),
-            "blackout_windows": getattr(monitor.settings, 'blackout_windows', None),
-            "timezone_offset": getattr(monitor.settings, 'timezone_offset', 0),
-            "show_host_stats": getattr(monitor.settings, 'show_host_stats', True),
-            "show_container_stats": getattr(monitor.settings, 'show_container_stats', True)
-        }
-
-        # Get current blackout window status
-        is_blackout, window_name = monitor.notification_service.blackout_manager.is_in_blackout_window()
-
         containers = await monitor.get_containers()
         # Read after the discovery, which a permission or scope change can overtake
         user_caps = monitor.manager.get_capabilities(websocket)
@@ -6335,7 +6318,20 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
             }
         }
         if isinstance(principal, UserPrincipal):
-            initial_state["data"]["settings"] = settings_dict
+            is_blackout, window_name = monitor.notification_service.blackout_manager.is_in_blackout_window()
+            initial_state["data"]["settings"] = {
+                "max_retries": monitor.settings.max_retries,
+                "retry_delay": monitor.settings.retry_delay,
+                "default_auto_restart": monitor.settings.default_auto_restart,
+                "polling_interval": monitor.settings.polling_interval,
+                "connection_timeout": monitor.settings.connection_timeout,
+                "enable_notifications": monitor.settings.enable_notifications,
+                "alert_template": getattr(monitor.settings, 'alert_template', None),
+                "blackout_windows": getattr(monitor.settings, 'blackout_windows', None),
+                "timezone_offset": getattr(monitor.settings, 'timezone_offset', 0),
+                "show_host_stats": getattr(monitor.settings, 'show_host_stats', True),
+                "show_container_stats": getattr(monitor.settings, 'show_container_stats', True)
+            }
             initial_state["data"]["blackout"] = {
                 "is_active": is_blackout,
                 "window_name": window_name
@@ -6344,7 +6340,10 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
 
         # Send immediate containers_update with stats/sparklines so frontend doesn't wait for next poll
         # This eliminates the 5-10 second delay when opening container drawers on page load
-        if "containers.view" in user_caps and principal.receives("containers_update"):
+        if monitor.manager.accepts(websocket, "containers_update"):
+            # Sending initial_state may have blocked across a revoke
+            can_view_env = Capabilities.CONTAINERS_VIEW_ENV in monitor.manager.get_capabilities(websocket)
+            containers_data = filter_visible_hosts(containers, monitor.manager.get_visible_hosts(websocket))
             broadcast_data = {
                 "timestamp": datetime.now(timezone.utc).isoformat() + 'Z',
                 "containers": filter_container_env(containers_data, can_view_env)
@@ -6393,7 +6392,11 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                     wanted_host = requested_host if isinstance(requested_host, str) else None
                     host_id = _find_container_host(monitor.get_last_containers(), container_id, wanted_host, visible_hosts)
                     if host_id is None:
-                        host_id = _find_container_host(await monitor.get_containers(), container_id, wanted_host, visible_hosts)
+                        containers = await monitor.get_containers()
+                        # A revoke may have landed during the discovery
+                        if "containers.view" in monitor.manager.get_capabilities(websocket):
+                            visible_hosts = monitor.manager.get_visible_hosts(websocket)
+                            host_id = _find_container_host(containers, container_id, wanted_host, visible_hosts)
                     if host_id is None:
                         logger.info(f"subscribe_stats refused for {container_id[:12]}: container not visible to {principal}")
                         continue

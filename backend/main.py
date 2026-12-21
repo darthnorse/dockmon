@@ -6171,6 +6171,27 @@ def _find_container_host(containers, container_id: str, host_id: Optional[str] =
     return None
 
 
+async def _visible_container_host(websocket: WebSocket, container_id: str, host_id: Optional[str]) -> Optional[str]:
+    """Host of a container the socket may view now, or None."""
+    if "containers.view" not in monitor.manager.get_capabilities(websocket):
+        return None
+    # The cached list is at most one poll old; only a miss pays for live discovery
+    found = _find_container_host(monitor.get_last_containers(), container_id, host_id,
+                                 monitor.manager.get_visible_hosts(websocket))
+    if found is not None:
+        return found
+    try:
+        containers = await monitor.get_containers()
+    except Exception as e:
+        logger.error(f"Container lookup for a WebSocket request failed: {e}")
+        return None
+    # A revoke may have landed during the discovery
+    if "containers.view" not in monitor.manager.get_capabilities(websocket):
+        return None
+    return _find_container_host(containers, container_id, host_id,
+                                monitor.manager.get_visible_hosts(websocket))
+
+
 async def _authenticate_ws(websocket: WebSocket, session_id: Optional[str]) -> Optional[Principal]:
     """Principal for a /ws handshake, or None after closing the socket. A DockMon
     API key wins over a session cookie; any other Authorization header (e.g. basic
@@ -6391,18 +6412,10 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                     continue
                 container_id = message.get("container_id")
                 requested_host = message.get("host_id")
-                if isinstance(container_id, str) and container_id and "containers.view" in monitor.manager.get_capabilities(websocket):
+                if isinstance(container_id, str) and container_id:
                     container_id = normalize_container_id(container_id)
-                    visible_hosts = monitor.manager.get_visible_hosts(websocket)
-                    # The cached list is at most one poll old; only a miss pays for live discovery
                     wanted_host = requested_host if isinstance(requested_host, str) else None
-                    host_id = _find_container_host(monitor.get_last_containers(), container_id, wanted_host, visible_hosts)
-                    if host_id is None:
-                        containers = await monitor.get_containers()
-                        # A revoke may have landed during the discovery
-                        if "containers.view" in monitor.manager.get_capabilities(websocket):
-                            visible_hosts = monitor.manager.get_visible_hosts(websocket)
-                            host_id = _find_container_host(containers, container_id, wanted_host, visible_hosts)
+                    host_id = await _visible_container_host(websocket, container_id, wanted_host)
                     if host_id is None:
                         logger.info(f"subscribe_stats refused for {container_id[:12]}: container not visible to {principal}")
                         continue
@@ -6431,30 +6444,19 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                 # Track that a container modal is open - keep stats running for this container
                 container_id = message.get("container_id")
                 host_id = message.get("host_id")
-                if container_id and host_id:
-                    # Verify container exists and user has access to it
-                    try:
-                        containers = await monitor.get_containers()  # Must await async function
-                        visible_hosts = monitor.manager.get_visible_hosts(websocket)
-                        can_view = "containers.view" in monitor.manager.get_capabilities(websocket)
-                        # Match by short_id (12 chars) or full id (64 chars) - agent containers use both
-                        container_exists = can_view and host_is_visible(host_id, visible_hosts) and any(
-                            (c.short_id == container_id or c.id == container_id) and c.host_id == host_id
-                            for c in containers
-                        )
-                        if container_exists:
-                            monitor.stats_manager.add_modal_container(container_id, host_id, connection_id)
-                        else:
-                            logger.warning(f"modal_opened refused, container missing or not visible: {container_id[:12]} on host {host_id[:8]}")
-                    except Exception as e:
-                        logger.error(f"Error validating container access: {e}")
+                if isinstance(container_id, str) and container_id and isinstance(host_id, str) and host_id:
+                    container_id = normalize_container_id(container_id)
+                    if await _visible_container_host(websocket, container_id, host_id) is None:
+                        logger.warning(f"modal_opened refused, container missing or not visible: {container_id} on host {host_id[:8]}")
+                    else:
+                        monitor.stats_manager.add_modal_container(container_id, host_id, connection_id)
 
             elif message.get("type") == "modal_closed":
                 # Remove container from modal tracking
                 container_id = message.get("container_id")
                 host_id = message.get("host_id")
-                if container_id and host_id:
-                    monitor.stats_manager.remove_modal_container(container_id, host_id, connection_id)
+                if isinstance(container_id, str) and container_id and isinstance(host_id, str) and host_id:
+                    monitor.stats_manager.remove_modal_container(normalize_container_id(container_id), host_id, connection_id)
 
             elif message.get("type") == "ping":
                 await websocket.send_text(json.dumps({"type": "pong"}, cls=DateTimeEncoder))

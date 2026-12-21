@@ -1010,6 +1010,42 @@ class TestWebSocketVisibility:
             _ping(ws)
             assert not stats_manager.modal_containers
 
+    def test_modal_opened_is_checked_against_the_cached_list(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            discovery = AsyncMock(return_value=list(CONTAINERS))
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: list(CONTAINERS))
+            monkeypatch.setattr(monitor, "get_containers", discovery)
+            ws.send_json({"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"})
+            _ping(ws)
+            assert monitor.stats_manager.modal_containers == {"h1:aaa111111111"}
+            discovery.assert_not_awaited()
+
+    def test_modal_with_a_full_container_id_is_tracked_by_its_short_id(self, client, ws_sessions):
+        stats_manager = main_module.monitor.stats_manager
+        full = {"container_id": "aaa111111111" + "0" * 52, "host_id": "h1"}
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            ws.send_json({"type": "modal_opened", **full})
+            _ping(ws)
+            assert stats_manager.modal_containers == {"h1:aaa111111111"}
+            ws.send_json({"type": "modal_closed", **full})
+            _ping(ws)
+            assert not stats_manager.modal_containers
+
+    def test_failed_discovery_refuses_the_request_and_keeps_the_socket(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
+            monkeypatch.setattr(monitor, "get_containers", AsyncMock(side_effect=RuntimeError("host unreachable")))
+            ws.send_json({"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"})
+            ws.send_json({"type": "subscribe_stats", "container_id": "aaa111111111"})
+            _ping(ws)
+            assert not monitor.stats_manager.modal_containers
+            assert not monitor.realtime.stats_subscribers
+
     def test_revoke_during_the_modal_opened_lookup_refuses_it(self, client, ws_sessions, monkeypatch):
         monitor = main_module.monitor
         with _connect(client, "dev-cookie") as ws:
@@ -1019,6 +1055,7 @@ class TestWebSocketVisibility:
                 monitor.manager._connection_capabilities[monitor.manager.active_connections[0]] = set()
                 return list(CONTAINERS)
 
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
             monkeypatch.setattr(monitor, "get_containers", get_containers_during_revoke)
             ws.send_json({"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"})
             _ping(ws)

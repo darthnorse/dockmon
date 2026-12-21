@@ -6237,10 +6237,9 @@ async def _validate_ws_principal(websocket: WebSocket, principal: Principal) -> 
     return await _validate_ws_user(monitor.db, websocket, principal.user_id)
 
 
-async def _close_when_api_key_expires(websocket: WebSocket, expires_at: datetime) -> None:
-    await asyncio.sleep(max((expires_at - datetime.now(timezone.utc)).total_seconds(), 0))
-    await monitor.manager.disconnect(websocket)
-    await websocket.close(code=4401, reason="API key expired")
+async def _close_when_api_key_expires(principal: ApiKeyPrincipal) -> None:
+    await asyncio.sleep(max((principal.expires_at - datetime.now(timezone.utc)).total_seconds(), 0))
+    await monitor.manager.disconnect_api_key(principal.api_key_id, reason="API key expired")
 
 
 async def _set_api_key_topics(websocket: WebSocket, principal: Principal, message: dict) -> None:
@@ -6289,7 +6288,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
         # The direct sends and inbound handlers below read these locals
         can_view_env = Capabilities.CONTAINERS_VIEW_ENV in user_caps
         if isinstance(principal, ApiKeyPrincipal) and principal.expires_at is not None:
-            expiry_task = asyncio.create_task(_close_when_api_key_expires(websocket, principal.expires_at))
+            expiry_task = asyncio.create_task(_close_when_api_key_expires(principal))
         await monitor.realtime.subscribe_to_events(websocket)
 
         # Event-driven stats control: Start stats streams when first viewer connects

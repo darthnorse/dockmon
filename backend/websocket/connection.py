@@ -351,8 +351,8 @@ class ConnectionManager:
             self._visibility_generation += 1
             sockets = [ws for ws, principal in self._connection_principals.items() if matches(principal)]
         for ws in sockets:
-            await self._close(ws, code, reason)
             await self.disconnect(ws)
+            await self._close(ws, code, reason)
 
     async def disconnect_user(self, user_id: int):
         """Close every connection of a deleted account: its sessions, its shells, and

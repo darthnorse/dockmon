@@ -31,6 +31,7 @@ from agent.manager import AgentManager
 from deployment import routes as deployment_routes, stack_storage
 from main import app
 from models.docker_models import Container, DockerHost
+from websocket.connection import ApiKeyPrincipal
 
 HOSTS = {
     "h1": DockerHost(id="h1", name="Dev Host", url="tcp://h1:2376", status="online"),
@@ -1065,6 +1066,17 @@ class TestWebSocketApiKeyAuth:
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_json()
             assert exc.value.code == 4401
+
+    async def test_expiry_racing_a_client_disconnect_does_not_raise(self):
+        ws = AsyncMock()
+        ws.close.side_effect = RuntimeError('Cannot call "send" once a close message has been sent.')
+        principal = ApiKeyPrincipal(api_key_id=1, group_id=1, created_by_user_id=1, client_ip="10.0.0.5",
+                                    expires_at=datetime.now(timezone.utc))
+        manager = main_module.monitor.manager
+        await manager.connect(ws, principal, set(), None)
+        await main_module._close_when_api_key_expires(principal)
+        ws.close.assert_awaited_once()
+        assert ws not in manager.active_connections
 
     def test_revoking_the_key_closes_its_socket(self, client, ws_keys):
         from starlette.websockets import WebSocketDisconnect

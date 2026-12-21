@@ -196,9 +196,9 @@ class ConnectionManager:
             if websocket in self._connection_capabilities:
                 self._connection_visible_hosts[websocket] = visible_host_ids
 
-    def has_active_connections(self) -> bool:
-        """Check if there are any active WebSocket connections"""
-        return bool(self.active_connections)
+    def has_receiver(self, msg_type: str) -> bool:
+        """Whether any connection takes this message type (API-key sockets opt in to some)."""
+        return any(principal.receives(msg_type) for principal in self._connection_principals.values())
 
     def viewer_count(self) -> int:
         """Connections that keep the live stats streams running (browser sessions)."""

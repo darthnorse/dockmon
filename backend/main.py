@@ -3616,7 +3616,7 @@ async def update_settings(
     # Persistence toggled off with no viewers: sync gate won't teardown in-flight streams.
     new_stats_persistence_enabled = getattr(updated, 'stats_persistence_enabled', False)
     if (old_stats_persistence_enabled and not new_stats_persistence_enabled
-            and len(monitor.manager.active_connections) == 0):
+            and monitor.manager.viewer_count() == 0):
         def _handle_task_exception(task):
             try:
                 task.result()

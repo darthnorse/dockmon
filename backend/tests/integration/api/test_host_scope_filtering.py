@@ -801,6 +801,7 @@ def ws_sessions(db_session, seeded_hosts, monkeypatch):
     # The first viewer would start stats streams against the stats service; stub that, not the list
     monkeypatch.setattr(main_module.monitor.stats_manager, "sync_container_streams", AsyncMock())
     monkeypatch.setattr(main_module.monitor.stats_manager, "stop_all_streams", AsyncMock())
+    monkeypatch.setattr(main_module.monitor.settings, "stats_persistence_enabled", False)
     return {"admin": admin, "dev": dev}
 
 
@@ -1135,6 +1136,24 @@ class TestWebSocketApiKeyAuth:
                 _drain_until(ws, "containers_update")
                 stats_manager.sync_container_streams.assert_awaited_once()
             stats_manager.stop_all_streams.assert_awaited_once()
+
+    @pytest.mark.parametrize("browser_connected", [False, True])
+    def test_disabling_persistence_stops_the_streams_unless_a_browser_is_connected(
+        self, client, ws_keys, unrestricted_client, monkeypatch, browser_connected
+    ):
+        monitor = main_module.monitor
+        disabled = SimpleNamespace(**{c.name: getattr(monitor.settings, c.name) for c in monitor.settings.__table__.columns})
+        monkeypatch.setattr(monitor.settings, "stats_persistence_enabled", True)
+        # The endpoint rebinds monitor.settings; patching it to itself restores it on teardown
+        monkeypatch.setattr(monitor, "settings", monitor.settings)
+        monkeypatch.setattr(monitor.db, "update_settings", lambda values: disabled)
+        monkeypatch.setattr(main_module, "get_stats_client", lambda: AsyncMock())
+        with _connect_key(client, ws_keys.dev_raw) as key_ws:
+            key_ws.receive_json()
+            with _connect(client, "admin-cookie") if browser_connected else nullcontext():
+                response = unrestricted_client.put("/api/settings", json={"stats_persistence_enabled": False})
+                assert response.status_code == 200
+                assert monitor.stats_manager.stop_all_streams.await_count == (0 if browser_connected else 1)
 
     def test_key_can_still_subscribe_to_stats(self, client, ws_keys):
         realtime = main_module.monitor.realtime

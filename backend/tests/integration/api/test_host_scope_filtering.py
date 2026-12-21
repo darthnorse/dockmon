@@ -975,7 +975,7 @@ class TestWebSocketVisibility:
         with _connect(client, "dev-cookie") as ws:
             _drain_until(ws, "containers_update")
 
-            async def get_containers_during_revoke():
+            async def get_containers_during_revoke(host_id=None):
                 monitor.manager._connection_visible_hosts[monitor.manager.active_connections[0]] = set()
                 return list(CONTAINERS)
 
@@ -1022,6 +1022,30 @@ class TestWebSocketVisibility:
             assert monitor.stats_manager.modal_containers == {"h1:aaa111111111"}
             discovery.assert_not_awaited()
 
+    def test_a_hidden_host_is_refused_without_discovery(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            discovery = AsyncMock(return_value=list(CONTAINERS))
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
+            monkeypatch.setattr(monitor, "get_containers", discovery)
+            ws.send_json({"type": "modal_opened", "container_id": "ccc333333333", "host_id": "h2"})
+            ws.send_json({"type": "subscribe_stats", "container_id": "ccc333333333", "host_id": "h2"})
+            _ping(ws)
+            discovery.assert_not_awaited()
+
+    def test_a_cache_miss_on_a_named_host_scans_only_that_host(self, client, ws_sessions, monkeypatch):
+        monitor = main_module.monitor
+        with _connect(client, "dev-cookie") as ws:
+            _drain_until(ws, "containers_update")
+            discovery = AsyncMock(return_value=list(CONTAINERS))
+            monkeypatch.setattr(monitor, "get_last_containers", lambda: [])
+            monkeypatch.setattr(monitor, "get_containers", discovery)
+            ws.send_json({"type": "modal_opened", "container_id": "aaa111111111", "host_id": "h1"})
+            _ping(ws)
+            discovery.assert_awaited_once_with("h1")
+            assert monitor.stats_manager.modal_containers == {"h1:aaa111111111"}
+
     def test_modal_with_a_full_container_id_is_tracked_by_its_short_id(self, client, ws_sessions):
         stats_manager = main_module.monitor.stats_manager
         full = {"container_id": "aaa111111111" + "0" * 52, "host_id": "h1"}
@@ -1051,7 +1075,7 @@ class TestWebSocketVisibility:
         with _connect(client, "dev-cookie") as ws:
             _drain_until(ws, "containers_update")
 
-            async def get_containers_during_revoke():
+            async def get_containers_during_revoke(host_id=None):
                 monitor.manager._connection_capabilities[monitor.manager.active_connections[0]] = set()
                 return list(CONTAINERS)
 

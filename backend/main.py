@@ -6171,17 +6171,25 @@ def _find_container_host(containers, container_id: str, host_id: Optional[str] =
     return None
 
 
+def _str_field(message: dict, key: str) -> Optional[str]:
+    """A client message field, if it is a non-empty string."""
+    value = message.get(key)
+    return value if isinstance(value, str) and value else None
+
+
 async def _visible_container_host(websocket: WebSocket, container_id: str, host_id: Optional[str]) -> Optional[str]:
     """Host of a container the socket may view now, or None."""
     if "containers.view" not in monitor.manager.get_capabilities(websocket):
         return None
+    visible = monitor.manager.get_visible_hosts(websocket)
+    if host_id is not None and not host_is_visible(host_id, visible):
+        return None
     # The cached list is at most one poll old; only a miss pays for live discovery
-    found = _find_container_host(monitor.get_last_containers(), container_id, host_id,
-                                 monitor.manager.get_visible_hosts(websocket))
+    found = _find_container_host(monitor.get_last_containers(), container_id, host_id, visible)
     if found is not None:
         return found
     try:
-        containers = await monitor.get_containers()
+        containers = await monitor.get_containers(host_id)
     except Exception as e:
         logger.error(f"Container lookup for a WebSocket request failed: {e}")
         return None
@@ -6410,9 +6418,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                         "message": "subscribe_stats is not available to API keys",
                     }))
                     continue
-                container_id = message.get("container_id")
+                container_id = _str_field(message, "container_id")
                 requested_host = message.get("host_id")
-                if isinstance(container_id, str) and container_id:
+                if container_id:
                     container_id = normalize_container_id(container_id)
                     wanted_host = requested_host if isinstance(requested_host, str) else None
                     host_id = await _visible_container_host(websocket, container_id, wanted_host)
@@ -6432,9 +6440,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
                             logger.debug(f"Container {container_id} not found on host {host_id[:8]}: {e}")
 
             elif message.get("type") == "unsubscribe_stats":
-                container_id = message.get("container_id")
+                container_id = _str_field(message, "container_id")
                 requested_host = message.get("host_id")
-                if isinstance(container_id, str) and container_id:
+                if container_id:
                     await monitor.realtime.unsubscribe_from_stats(
                         websocket, normalize_container_id(container_id),
                         requested_host if isinstance(requested_host, str) else None,
@@ -6442,9 +6450,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
 
             elif message.get("type") == "modal_opened":
                 # Track that a container modal is open - keep stats running for this container
-                container_id = message.get("container_id")
-                host_id = message.get("host_id")
-                if isinstance(container_id, str) and container_id and isinstance(host_id, str) and host_id:
+                container_id = _str_field(message, "container_id")
+                host_id = _str_field(message, "host_id")
+                if container_id and host_id:
                     container_id = normalize_container_id(container_id)
                     if await _visible_container_host(websocket, container_id, host_id) is None:
                         logger.warning(f"modal_opened refused, container missing or not visible: {container_id} on host {host_id[:8]}")
@@ -6453,9 +6461,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
 
             elif message.get("type") == "modal_closed":
                 # Remove container from modal tracking
-                container_id = message.get("container_id")
-                host_id = message.get("host_id")
-                if isinstance(container_id, str) and container_id and isinstance(host_id, str) and host_id:
+                container_id = _str_field(message, "container_id")
+                host_id = _str_field(message, "host_id")
+                if container_id and host_id:
                     monitor.stats_manager.remove_modal_container(normalize_container_id(container_id), host_id, connection_id)
 
             elif message.get("type") == "ping":

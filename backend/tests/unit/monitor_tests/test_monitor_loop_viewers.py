@@ -1,5 +1,6 @@
 """Who keeps the live stats running: browsers do, an always-connected API-key socket does not."""
 import asyncio
+import json
 import types
 from unittest.mock import AsyncMock, MagicMock
 
@@ -53,12 +54,12 @@ def monitor(monkeypatch):
     return mon
 
 
-async def _run_one_pass(monitor, monkeypatch, *principals):
+async def _run_one_pass(monitor, monkeypatch, *principals, capabilities=frozenset({"containers.view"})):
     """Run one pass of the loop; returns each socket's received messages and the sleep that followed."""
     sockets = []
     for principal in principals:
         socket = AsyncMock()
-        await monitor.manager.connect(socket, principal, {"containers.view"}, None)
+        await monitor.manager.connect(socket, principal, set(capabilities), None)
         sockets.append(socket)
     slept = []
 
@@ -76,7 +77,7 @@ async def test_browser_gets_streams_history_and_the_update(monitor, monkeypatch)
     (received,), slept = await _run_one_pass(monitor, monkeypatch, UserPrincipal(1))
     monitor.stats_manager.sync_container_streams.assert_awaited_once()
     assert len(received) == 1
-    assert '"host_metrics"' in received[0]
+    assert set(json.loads(received[0])["data"]["host_metrics"]) == {HOST_ID}
     assert monitor.container_stats_history.get_sparklines(CONTAINER_KEY)["cpu"] == [0]
     assert slept == POLLING_INTERVAL
 
@@ -98,7 +99,7 @@ async def test_subscribed_key_socket_gets_updates_without_starting_streams(monit
 
 async def test_zeros_from_stopped_streams_stay_out_of_history_and_payload(monitor, monkeypatch):
     (received,), _ = await _run_one_pass(monitor, monkeypatch, _key("containers"))
-    assert '"host_metrics"' not in received[0]
+    assert json.loads(received[0])["data"]["host_metrics"] == {}
     assert monitor.container_stats_history.get_sparklines(CONTAINER_KEY)["cpu"] == []
     assert monitor.stats_history.get_sparklines(HOST_ID)["cpu"] == []
     assert monitor._last_net_stats == {}
@@ -108,4 +109,16 @@ async def test_persistence_keeps_streams_and_stats_for_a_subscribed_key_socket(m
     monitor.settings.stats_persistence_enabled = True
     (received,), _ = await _run_one_pass(monitor, monkeypatch, _key("containers"))
     monitor.stats_manager.sync_container_streams.assert_awaited_once()
-    assert '"host_metrics"' in received[0]
+    assert set(json.loads(received[0])["data"]["host_metrics"]) == {HOST_ID}
+
+
+async def test_subscribed_key_without_the_capability_leaves_the_loop_idle(monitor, monkeypatch):
+    (received,), slept = await _run_one_pass(monitor, monkeypatch, _key("containers"), capabilities=())
+    assert received == []
+    assert slept == IDLE_INTERVAL
+
+
+async def test_agent_host_metrics_do_not_depend_on_the_streams(monitor, monkeypatch):
+    monitor.hosts[HOST_ID].connection_type = "agent"
+    (received,), _ = await _run_one_pass(monitor, monkeypatch, _key("containers"))
+    assert set(json.loads(received[0])["data"]["host_metrics"]) == {HOST_ID}

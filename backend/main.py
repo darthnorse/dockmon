@@ -35,7 +35,6 @@ from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import FileResponse, JSONResponse
 from database import (
     scoped_alert_query,
-    ApiKey,
     DatabaseManager,
     GlobalSettings as GlobalSettingsDB,
     ContainerUpdate,
@@ -82,7 +81,7 @@ from backup.paths import BackupPaths
 from backup.scheduler import BackupScheduler
 from security.audit import security_audit
 from security.rate_limiting import rate_limiter, rate_limit_auth, rate_limit_hosts, rate_limit_containers, rate_limit_notifications, rate_limit_default
-from auth.api_key_auth import BEARER_PREFIX, check_ip_allowed, validate_api_key
+from auth.api_key_auth import API_KEY_PREFIX, BEARER_PREFIX, validate_api_key
 from auth.api_key_auth import get_current_user_or_api_key as get_current_user, require_capability, check_auth_capability, has_capability_for_user, Capabilities, get_visible_host_ids_for_auth, get_visible_host_ids_for_user, filter_visible_hosts, visible_host_models, host_is_visible, require_host_access, require_source_host_access, check_host_access, check_composite_keys_visible, check_host_ids_visible
 from auth.utils import get_auditable_user_info
 from websocket.connection import API_KEY_TOPICS, ApiKeyPrincipal, ConnectionManager, DateTimeEncoder, Principal, UserPrincipal
@@ -6178,7 +6177,7 @@ async def _authenticate_ws(websocket: WebSocket, session_id: Optional[str]) -> O
     auth forwarded by a reverse proxy) is ignored."""
     client_ip = get_client_ip_ws(websocket)
     authorization = websocket.headers.get("authorization", "")
-    if authorization.startswith(f"{BEARER_PREFIX}dockmon_"):
+    if authorization.startswith(BEARER_PREFIX + API_KEY_PREFIX):
         return await _authenticate_ws_api_key(websocket, authorization[len(BEARER_PREFIX):], client_ip)
     return await _authenticate_ws_session(websocket, session_id, client_ip)
 
@@ -6218,25 +6217,6 @@ async def _authenticate_ws_session(websocket: WebSocket, session_id: Optional[st
     return UserPrincipal(user_id)
 
 
-async def _validate_ws_api_key(websocket: WebSocket, principal: ApiKeyPrincipal) -> bool:
-    """Check that the key is still active and admits the socket's IP. Close the WebSocket if not."""
-    with monitor.db.get_session() as db_session:
-        api_key = db_session.query(ApiKey).filter(ApiKey.id == principal.api_key_id).first()
-        if api_key is None or api_key.revoked_at is not None:
-            await websocket.close(code=4401, reason="API key revoked")
-            return False
-        if api_key.allowed_ips and not check_ip_allowed(principal.client_ip, api_key.allowed_ips):
-            await websocket.close(code=4403, reason="IP address no longer allowed")
-            return False
-    return True
-
-
-async def _validate_ws_principal(websocket: WebSocket, principal: Principal) -> bool:
-    if isinstance(principal, ApiKeyPrincipal):
-        return await _validate_ws_api_key(websocket, principal)
-    return await _validate_ws_user(monitor.db, websocket, principal.user_id)
-
-
 async def _close_when_api_key_expires(principal: ApiKeyPrincipal) -> None:
     await asyncio.sleep(max((principal.expires_at - datetime.now(timezone.utc)).total_seconds(), 0))
     await monitor.manager.disconnect_api_key(principal.api_key_id, reason="API key expired")
@@ -6255,9 +6235,9 @@ async def _set_api_key_topics(websocket: WebSocket, principal: Principal, messag
         }))
         return
     if message["type"] == "subscribe":
-        await monitor.manager.set_topics(websocket, principal.topics | set(topics))
+        principal.topics.update(topics)
     else:
-        await monitor.manager.set_topics(websocket, principal.topics - set(topics))
+        principal.topics.difference_update(topics)
 
 
 @app.websocket("/ws")
@@ -6281,12 +6261,9 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
         if monitor.manager.visibility_generation != generation:
             # A revoke landed during accept(), before this socket was registered: re-run
             # every connect-time check so the stale principal/caps/scope are not kept
-            if not await _validate_ws_principal(websocket, principal):
+            if await _authenticate_ws(websocket, session_id) is None:
                 return
             await monitor.manager.refresh_connection(websocket)
-            user_caps = monitor.manager.get_capabilities(websocket)
-        # The direct sends and inbound handlers below read these locals
-        can_view_env = Capabilities.CONTAINERS_VIEW_ENV in user_caps
         if isinstance(principal, ApiKeyPrincipal) and principal.expires_at is not None:
             expiry_task = asyncio.create_task(_close_when_api_key_expires(principal))
         await monitor.realtime.subscribe_to_events(websocket)
@@ -6343,21 +6320,26 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
         # Get current blackout window status
         is_blackout, window_name = monitor.notification_service.blackout_manager.is_in_blackout_window()
 
+        containers = await monitor.get_containers()
+        # Read after the discovery, which a permission or scope change can overtake
+        user_caps = monitor.manager.get_capabilities(websocket)
+        can_view_env = Capabilities.CONTAINERS_VIEW_ENV in user_caps
         visible_hosts = monitor.manager.get_visible_hosts(websocket)
-        containers_data = filter_visible_hosts(await monitor.get_containers(), visible_hosts)
+        containers_data = filter_visible_hosts(containers, visible_hosts)
         scoped_hosts = visible_host_models(monitor.hosts.values(), visible_hosts)
         initial_state = {
             "type": "initial_state",
             "data": {
                 "hosts": [h.dict() for h in scoped_hosts] if "hosts.view" in user_caps else [],
                 "containers": filter_container_env(containers_data, can_view_env) if "containers.view" in user_caps else [],
-                "settings": settings_dict,
-                "blackout": {
-                    "is_active": is_blackout,
-                    "window_name": window_name
-                }
             }
         }
+        if isinstance(principal, UserPrincipal):
+            initial_state["data"]["settings"] = settings_dict
+            initial_state["data"]["blackout"] = {
+                "is_active": is_blackout,
+                "window_name": window_name
+            }
         await websocket.send_text(json.dumps(initial_state, cls=DateTimeEncoder))
 
         # Send immediate containers_update with stats/sparklines so frontend doesn't wait for next poll
@@ -6404,7 +6386,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: Optional[str] = C
             if message.get("type") == "subscribe_stats":
                 container_id = message.get("container_id")
                 requested_host = message.get("host_id")
-                if isinstance(container_id, str) and container_id and "containers.view" in user_caps:
+                if isinstance(container_id, str) and container_id and "containers.view" in monitor.manager.get_capabilities(websocket):
                     container_id = normalize_container_id(container_id)
                     visible_hosts = monitor.manager.get_visible_hosts(websocket)
                     # The cached list is at most one poll old; only a miss pays for live discovery

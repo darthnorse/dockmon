@@ -1822,10 +1822,10 @@ class DockerMonitor:
                 # Cache containers for alert evaluation (avoid redundant Docker API queries)
                 self._last_containers = containers
 
-                pushes_updates = self.manager.has_receiver("containers_update")
+                has_viewers = self.manager.viewer_count() > 0
+                pushes_updates = has_viewers or self.manager.has_receiver("containers_update")
                 # Persistence keeps the streams up with no viewers so historical collection continues
-                persistence_on = getattr(self.settings, 'stats_persistence_enabled', False)
-                streams_wanted = persistence_on or self.manager.viewer_count() > 0
+                streams_wanted = has_viewers or getattr(self.settings, 'stats_persistence_enabled', False)
                 logger.debug(f"Monitor loop: pushes_updates={pushes_updates}, streams_wanted={streams_wanted}, "
                              f"active_connections={len(self.manager.active_connections)}")
 
@@ -1917,18 +1917,20 @@ class DockerMonitor:
                         "timestamp": datetime.now(timezone.utc).isoformat()
                     }
 
-                    # Without streams the container stats read as zero: leave them out of metrics and history
-                    should_broadcast = streams_wanted and self.stats_manager.should_broadcast_host_metrics(self.settings)
+                    # Only include host metrics if host stats are enabled
+                    should_broadcast = self.stats_manager.should_broadcast_host_metrics(self.settings)
                     if should_broadcast:
                         # Aggregate host metrics from container stats (Phase 4c)
                         host_metrics = {}
                         host_sparklines = {}
 
                         # Group containers by host and aggregate stats
-                        for host_id in self.hosts.keys():
+                        for host_id, host in self.hosts.items():
+                            # Agents push stats on their own; other hosts read as zero without streams
+                            if not streams_wanted and host.connection_type != 'agent':
+                                continue
                             host_containers = [c for c in containers if c.host_id == host_id]
                             running_containers = [c for c in host_containers if c.status == 'running']
-                            host = self.hosts[host_id]
 
                             # Systemd agents: Use agent-reported stats from /proc (accurate host-level metrics)
                             # Systemd agents send CPU/memory from /proc/stat and /proc/meminfo directly

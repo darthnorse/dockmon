@@ -10,6 +10,7 @@ plus the dynamic deployment status_to_event tables and the image-pull
 event_type). A new emitter must be added here AND classified in both maps.
 """
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +19,7 @@ import pytest
 import websocket.connection as connection_module
 from realtime import ContainerStats, RealtimeMonitor
 from utils.response_filtering import DROP, PRUNE, WS_HOST_VISIBILITY, filter_ws_host_visibility
-from websocket.connection import MESSAGE_CAPABILITY_MAP, ConnectionManager, UserPrincipal
+from websocket.connection import MESSAGE_CAPABILITY_MAP, ApiKeyPrincipal, ConnectionManager, UserPrincipal
 
 EMITTED_WS_TYPES = {
     # docker_monitor/monitor.py
@@ -380,6 +381,58 @@ class TestBroadcastResilience:
         assert broken.sent == []
         assert healthy.sent == [CONTAINERS_UPDATE]
         assert broken in manager.active_connections
+
+    async def test_capability_lost_during_an_earlier_send_applies_to_later_connections(self):
+        first, second = FakeWebSocket(), FakeWebSocket()
+        manager = await _manager_with((first, 1, ALL_CAPS | {"containers.view_env"}, None),
+                                      (second, 2, ALL_CAPS | {"containers.view_env"}, None))
+
+        async def revoke_while_sending(_text):
+            manager._connection_capabilities[second] = {"containers.view"}
+
+        first.send_text = revoke_while_sending
+        await manager.broadcast(CONTAINERS_UPDATE, filter_containers=True)
+        assert all("env" not in c for c in second.sent[0]["data"]["containers"])
+
+
+class TestStalledClose:
+    """close() waits for the peer; one that never answers must not delay the other revocations."""
+
+    @staticmethod
+    def _stalled(answered: asyncio.Event) -> FakeWebSocket:
+        ws = FakeWebSocket()
+
+        async def close(code=1000, reason=""):
+            await answered.wait()
+
+        ws.close = close
+        return ws
+
+    async def test_revoked_key_loses_all_its_sockets_at_once(self):
+        answered = asyncio.Event()
+        stalled, other = self._stalled(answered), FakeWebSocket()
+        manager = ConnectionManager()
+        for ws in (stalled, other):
+            await manager.connect(ws, ApiKeyPrincipal(api_key_id=1, group_id=1, created_by_user_id=1,
+                                                      client_ip="10.0.0.5", expires_at=None), ALL_CAPS, None)
+        revoke = asyncio.create_task(manager.disconnect_api_key(1))
+        await asyncio.sleep(0.01)
+        assert manager.active_connections == []
+        assert other.closed == (4401, "API key revoked")
+        answered.set()
+        await revoke
+
+    async def test_deleted_users_shells_do_not_wait_for_other_sockets(self):
+        answered = asyncio.Event()
+        stalled_ws, stalled_shell, shell = self._stalled(answered), self._stalled(answered), FakeWebSocket()
+        manager = await _manager_with((stalled_ws, 1, ALL_CAPS, None))
+        await manager.register_shell(stalled_shell, 1, "h1")
+        await manager.register_shell(shell, 1, "h1")
+        delete = asyncio.create_task(manager.disconnect_user(1))
+        await asyncio.sleep(0.01)
+        assert shell.closed == (4401, "User account deleted")
+        answered.set()
+        await delete
 
 
 class TestLegacyStatsStream:

@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 # Constants
 BEARER_PREFIX = "Bearer "
+API_KEY_PREFIX = "dockmon_"
 _MUST_CHANGE_PASSWORD_ALLOWED_PATHS = frozenset({
     "/api/v2/auth/change-password",
     "/api/v2/auth/me",
@@ -61,7 +62,7 @@ def generate_api_key() -> Tuple[str, str, str]:
     random_token = secrets.token_urlsafe(32)
 
     # Create full key with prefix
-    plaintext_key = f"dockmon_{random_token}"
+    plaintext_key = f"{API_KEY_PREFIX}{random_token}"
 
     # Hash for storage (NEVER store plaintext!)
     key_hash = hashlib.sha256(plaintext_key.encode()).hexdigest()
@@ -97,7 +98,7 @@ def validate_api_key(
     6. User account exists and active
     """
     # Basic format validation
-    if not api_key or not api_key.startswith("dockmon_"):
+    if not api_key or not api_key.startswith(API_KEY_PREFIX):
         logger.warning(f"Invalid API key format from {client_ip}")
         security_audit.log_event(
             event_type="api_key_invalid_format",

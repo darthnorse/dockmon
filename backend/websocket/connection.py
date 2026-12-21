@@ -196,21 +196,20 @@ class ConnectionManager:
             if websocket in self._connection_capabilities:
                 self._connection_visible_hosts[websocket] = visible_host_ids
 
+    def _accepts(self, websocket: WebSocket, msg_type: str) -> bool:
+        """Whether this connection takes the message type and holds its capability."""
+        principal = self.get_principal(websocket)
+        if principal is None or not principal.receives(msg_type):
+            return False
+        required_cap = MESSAGE_CAPABILITY_MAP.get(msg_type)
+        return required_cap is None or required_cap in self.get_capabilities(websocket)
+
     def has_receiver(self, msg_type: str) -> bool:
-        """Whether any connection takes this message type (API-key sockets opt in to some)."""
-        return any(principal.receives(msg_type) for principal in self._connection_principals.values())
+        return any(self._accepts(ws, msg_type) for ws in self._connection_principals)
 
     def viewer_count(self) -> int:
         """Connections that keep the live stats streams running (browser sessions)."""
         return sum(1 for principal in self._connection_principals.values() if principal.counts_as_viewer)
-
-    async def set_topics(self, websocket: WebSocket, topics: set) -> None:
-        """Replace the optional topics of an API-key connection; topics must be known."""
-        async with self._lock:
-            principal = self._connection_principals.get(websocket)
-            if isinstance(principal, ApiKeyPrincipal):
-                principal.topics.clear()
-                principal.topics.update(topics)
 
     async def broadcast(self, message: dict, filter_containers: bool = False):
         """Send message to all connected clients.
@@ -220,31 +219,24 @@ class ConnectionManager:
             filter_containers: If True, filter container env vars based on user capabilities
         """
         msg_type = message.get("type")
-        required_cap = MESSAGE_CAPABILITY_MAP.get(msg_type)
 
         # Get snapshot of connections with lock
         async with self._lock:
             connections = self.active_connections.copy()
-            principals_snapshot = dict(self._connection_principals)
-            caps_snapshot = dict(self._connection_capabilities)
-            visible_snapshot = dict(self._connection_visible_hosts)
 
         # Send messages without lock (IO can block)
         dead_connections = []
         for connection in connections:
-            principal = principals_snapshot.get(connection)
-            if principal is None or not principal.receives(msg_type):
-                continue
-            conn_caps = caps_snapshot.get(connection, set())
-            if required_cap is not None and required_cap not in conn_caps:
+            # Read live, not from a snapshot: an earlier send may have blocked across a revoke
+            if not self._accepts(connection, msg_type):
                 continue
 
             try:
-                outgoing = self._scope_message(message, msg_type, visible_snapshot.get(connection))
+                outgoing = self._scope_message(message, msg_type, self.get_visible_hosts(connection))
                 if outgoing is None:
                     continue
                 if filter_containers and msg_type == "containers_update":
-                    can_view_env = Capabilities.CONTAINERS_VIEW_ENV in conn_caps
+                    can_view_env = Capabilities.CONTAINERS_VIEW_ENV in self.get_capabilities(connection)
                     outgoing = filter_ws_container_message(outgoing, can_view_env)
                 payload = json.dumps(outgoing, cls=DateTimeEncoder)
             except Exception:
@@ -319,17 +311,13 @@ class ConnectionManager:
             if websocket in self._connection_capabilities:
                 self._connection_capabilities[websocket] = caps
                 self._connection_visible_hosts[websocket] = visible
-        if self.realtime is not None:
-            await self.realtime.revoke_hidden_subscriptions(websocket, visible)
 
     async def _close_shells_without_capability(self, caps_by_user: dict[int, set]) -> None:
         """An open shell is root-equivalent on its container; losing containers.shell ends it."""
         async with self._lock:
             revoked = [ws for ws, (uid, _) in self._shell_sockets.items()
                        if uid in caps_by_user and Capabilities.CONTAINERS_SHELL not in caps_by_user[uid]]
-        for ws in revoked:
-            await self._close(ws, 4403, "Shell access revoked")
-            await self.unregister_shell(ws)
+        await self._evict_shells(revoked, 4403, "Shell access revoked")
 
     async def register_shell(self, websocket: WebSocket, user_id: int, host_id: str):
         async with self._lock:
@@ -350,9 +338,16 @@ class ConnectionManager:
         async with self._lock:
             self._visibility_generation += 1
             sockets = [ws for ws, principal in self._connection_principals.items() if matches(principal)]
-        for ws in sockets:
-            await self.disconnect(ws)
-            await self._close(ws, code, reason)
+            # Forget them all first: a close waits for the peer, who may never answer
+            for ws in sockets:
+                self._forget(ws)
+        await asyncio.gather(*(self._close(ws, code, reason) for ws in sockets))
+
+    async def _evict_shells(self, shells: list[WebSocket], code: int, reason: str) -> None:
+        async with self._lock:
+            for ws in shells:
+                self._shell_sockets.pop(ws, None)
+        await asyncio.gather(*(self._close(ws, code, reason) for ws in shells))
 
     async def disconnect_user(self, user_id: int):
         """Close every connection of a deleted account: its sessions, its shells, and
@@ -362,12 +357,12 @@ class ConnectionManager:
                 return principal.created_by_user_id == user_id
             return principal.user_id == user_id
 
-        await self._close_connections(belongs_to_user, 4401, "User account deleted")
         async with self._lock:
             shells = [ws for ws, (uid, _) in self._shell_sockets.items() if uid == user_id]
-        for ws in shells:
-            await self._close(ws, 4401, "User account deleted")
-            await self.unregister_shell(ws)
+        await asyncio.gather(
+            self._evict_shells(shells, 4401, "User account deleted"),
+            self._close_connections(belongs_to_user, 4401, "User account deleted"),
+        )
 
     async def disconnect_api_key(self, api_key_id: int, reason: str = "API key revoked"):
         """Close every connection that authenticated with this API key."""
@@ -418,7 +413,5 @@ class ConnectionManager:
             for ws, visible in refreshed:
                 await self.realtime.revoke_hidden_subscriptions(ws, visible)
 
-        for ws, principal, host_id in shells:
-            if not host_is_visible(host_id, per_principal[principal]):
-                await self._close(ws, 4404, "Not found")
-                await self.unregister_shell(ws)
+        hidden = [ws for ws, principal, host_id in shells if not host_is_visible(host_id, per_principal[principal])]
+        await self._evict_shells(hidden, 4404, "Not found")

@@ -225,6 +225,12 @@ class EventBus:
             old_state = event.data.get('old_state') if event.data else None
             new_state = event.data.get('new_state') if event.data else None
 
+            # event_type is coarse (start and restart are both state_change); API clients need the bus type.
+            details = {'event': event.event_type.value}
+            exit_code = event.data.get('exit_code') if event.data else None
+            if exit_code is not None:
+                details['exit_code'] = exit_code
+
             # Log event
             self.monitor.event_logger.log_event(
                 category=category,
@@ -234,7 +240,8 @@ class EventBus:
                 message=message,
                 context=context,
                 old_state=old_state,
-                new_state=new_state
+                new_state=new_state,
+                details=details
             )
 
         except Exception as e:

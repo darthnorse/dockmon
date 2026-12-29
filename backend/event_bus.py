@@ -225,8 +225,7 @@ class EventBus:
             old_state = event.data.get('old_state') if event.data else None
             new_state = event.data.get('new_state') if event.data else None
 
-            # The log's event_type is coarse (a start and a restart are both state_change),
-            # so keep the bus event type for API and websocket consumers.
+            # event_type is coarse (start and restart are both state_change); API clients need the bus type.
             details = {'event': event.event_type.value}
             exit_code = event.data.get('exit_code') if event.data else None
             if exit_code is not None:

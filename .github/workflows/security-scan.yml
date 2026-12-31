@@ -125,7 +125,7 @@ jobs:
       - name: Run Trivy filesystem scan
         # Pinned to a released tag instead of @master (mutable) for supply-chain
         # safety. Bump deliberately to the latest patched release.
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
